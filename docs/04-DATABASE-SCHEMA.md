@@ -42,7 +42,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 
 -- 002_roles.sql
 CREATE TABLE IF NOT EXISTS roles (
-  bit         smallint PRIMARY KEY CHECK (bit BETWEEN 0 AND 63),
+  bit         smallint PRIMARY KEY CHECK (bit BETWEEN 0 AND 62),  -- bit 63 reserved (signed bigint, D13)
   name        text UNIQUE NOT NULL,
   description text NOT NULL DEFAULT ''
 );

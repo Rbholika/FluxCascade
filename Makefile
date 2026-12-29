@@ -86,8 +86,8 @@ psql: ## Open psql in the postgres container (ARGS=...)
 redis-cli: ## Run redis-cli in the redis container (ARGS=...)
 	docker compose exec redis redis-cli $(ARGS)
 
-migrate: ## apply sql/ migrations (STEP-05)
-	@echo "not yet: defined in STEP-05"
+migrate: ## Apply sql/ migrations (idempotent)
+	bash scripts/migrate.sh
 
 seed: ## load tools + embeddings (STEP-07)
 	@echo "not yet: defined in STEP-07"
