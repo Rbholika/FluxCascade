@@ -1,0 +1,21 @@
+# evals: flux-bench harness, reference agent, mock MCP tools, datasets.
+# Unpinned for the portfolio phase; no ML deps live here (embedding is in
+# retrieval-py). flux-bench talks to the gateway over HTTP only.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fluxbench"
+version = "0.0.0"
+description = "FluxCascade benchmark harness and reference agent"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx",
+    "pydantic",
+    "pyyaml",
+]
+
+# Package dir "fluxbench/" is auto-detected because it matches the project name.
+[tool.hatch.build.targets.wheel]
+packages = ["fluxbench"]

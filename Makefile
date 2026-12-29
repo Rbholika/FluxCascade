@@ -1,0 +1,89 @@
+# FluxCascade Makefile — one entry point for Go + Python, people and CI.
+# Works from Git Bash on Windows and from bash on Linux/CI.
+#
+# OS detection: GNU Make sets $(OS)=Windows_NT on Windows. We branch on it to
+# pick the venv layout (Scripts/ vs bin/), the default Python command, and
+# whether to run the Go race detector (-race needs a C compiler; we only assume
+# one on Linux/CI, not on a stock Windows laptop).
+#
+# Recipes are POSIX-sh compatible; we do not override SHELL, so Make uses the
+# sh it finds in PATH under Git Bash, and /bin/sh on Linux.
+
+ifeq ($(OS),Windows_NT)
+    PYTHON ?= python
+    VENV_BIN := .venv/Scripts
+    GORACE :=
+else
+    PYTHON ?= python3
+    VENV_BIN := .venv/bin
+    GORACE := -race
+endif
+
+# Always drive venv tools through the venv's interpreter so lint/test use the
+# pinned .venv copies of ruff/pytest, never a global install.
+VENV_PY := $(VENV_BIN)/python
+
+.DEFAULT_GOAL := help
+
+.PHONY: help preflight venv up up-obs down migrate seed \
+        run-gw run-ret run-mock test test-int bench smoke-real lint fmt
+
+help: ## List available targets
+	@echo "FluxCascade targets:"
+	@echo "  preflight  environment checks (scripts/preflight.sh)"
+	@echo "  venv       create ./.venv + editable installs + dev tools"
+	@echo "  test       go test + pytest (both Python packages)"
+	@echo "  lint       go vet + ruff check"
+	@echo "  fmt        gofmt + ruff format"
+	@echo "  up/up-obs/down/migrate/seed/run-*/bench/...  (wired in later steps)"
+
+preflight: ## Read-only environment checks
+	bash scripts/preflight.sh
+
+venv: ## Create the shared .venv and install both packages + dev tools
+	$(PYTHON) -m venv .venv
+	$(VENV_PY) -m pip install --upgrade pip
+	$(VENV_PY) -m pip install -e retrieval-py -e evals -r requirements-dev.txt
+
+lint: ## Static checks: go vet + ruff (from the venv)
+	cd gateway-go && go vet ./...
+	$(VENV_PY) -m ruff check retrieval-py evals
+
+fmt: ## Format Go and Python
+	cd gateway-go && gofmt -w .
+	$(VENV_PY) -m ruff format retrieval-py evals
+
+test: ## Go tests + pytest; green even with zero tests collected
+	cd gateway-go && go test $(GORACE) ./...
+	# pytest exits 5 when it collects no tests; treat that as success for now
+	# (see https://docs.pytest.org/en/stable/reference/exit-codes.html).
+	$(VENV_PY) -m pytest retrieval-py evals || [ $$? -eq 5 ]
+
+# --- Targets wired in later steps (stubs keep the interface stable) ---------
+
+up up-obs down: ## compose infra (STEP-01)
+	@echo "not yet: defined in STEP-01"
+
+migrate: ## apply sql/ migrations (STEP-05)
+	@echo "not yet: defined in STEP-05"
+
+seed: ## load tools + embeddings (STEP-07)
+	@echo "not yet: defined in STEP-07"
+
+run-gw: ## run gateway natively (STEP-02)
+	@echo "not yet: defined in STEP-02"
+
+run-mock: ## run mock upstreams (STEP-03)
+	@echo "not yet: defined in STEP-03"
+
+run-ret: ## run retrieval service natively (STEP-07)
+	@echo "not yet: defined in STEP-07"
+
+test-int: ## integration tests (STEP-13)
+	@echo "not yet: defined in STEP-13"
+
+smoke-real: ## budget-guarded real-provider smoke (STEP-14)
+	@echo "not yet: defined in STEP-14"
+
+bench: ## flux-bench harness (STEP-16)
+	@echo "not yet: defined in STEP-16"

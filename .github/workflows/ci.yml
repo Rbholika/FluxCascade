@@ -1,0 +1,28 @@
+name: CI
+
+# Run the same `make` targets a developer runs locally, so CI failures mean
+# something real. No services and no secrets: STEP-00 is build + lint + tests
+# that pass with zero tests. Infra-dependent steps add their own jobs later.
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # go-version-file reads the `go` directive from gateway-go/go.mod, so the
+      # toolchain version has a single source of truth.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gateway-go/go.mod
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # On Linux the Makefile uses python3, .venv/bin and `go test -race`
+      # (ubuntu-latest ships a C compiler).
+      - run: make venv lint test

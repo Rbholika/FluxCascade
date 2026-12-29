@@ -1,0 +1,24 @@
+# retrieval-py: query embedding (fastembed ONNX) + hybrid retrieval API.
+# Dependencies are intentionally unpinned for the portfolio phase; D21 forbids
+# PyTorch/CUDA — fastembed runs on onnxruntime, so no torch is pulled in.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "retrieval"
+version = "0.0.0"
+description = "FluxCascade embedding + hybrid retrieval service"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "fastembed",
+    "psycopg[binary]",
+    "pydantic",
+    "httpx",
+]
+
+# Package dir "retrieval/" is auto-detected because it matches the project name.
+[tool.hatch.build.targets.wheel]
+packages = ["retrieval"]

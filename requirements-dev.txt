@@ -1,0 +1,4 @@
+# Dev-only tools shared by retrieval-py and evals, installed into ./.venv.
+# Runtime deps live in each package's pyproject.toml.
+pytest
+ruff
