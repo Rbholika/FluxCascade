@@ -21,10 +21,21 @@ type APIKey struct {
 	Mask uint64
 }
 
+// ProviderSpec is one upstream the router can use. Wire is "openai" (also Groq)
+// or "anthropic" (also Ollama); URL is the base URL; Model is the wire model
+// name sent upstream.
+type ProviderSpec struct {
+	Name  string
+	Wire  string
+	URL   string
+	Model string
+}
+
 // Config is the fully-validated gateway configuration.
 type Config struct {
 	ListenAddr      string
 	APIKeys         []APIKey
+	Providers       []ProviderSpec
 	MaxBodyBytes    int64
 	ShutdownTimeout time.Duration
 	Debug           bool
@@ -69,6 +80,12 @@ func Load() (*Config, error) {
 		}
 		c.MaxBodyBytes = n
 	}
+
+	providers, err := parseProviders(os.Getenv("FLUX_PROVIDERS"))
+	if err != nil {
+		return nil, fmt.Errorf("FLUX_PROVIDERS: %w", err)
+	}
+	c.Providers = providers
 
 	if v := os.Getenv("FLUX_SHUTDOWN_TIMEOUT_MS"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -129,6 +146,58 @@ func parseAPIKeys(s string) ([]APIKey, error) {
 		}
 		seen[key] = true
 		out = append(out, APIKey{Key: key, Mask: mask})
+	}
+	return out, nil
+}
+
+// parseProviders parses FLUX_PROVIDERS: providers separated by ';', each a set
+// of key=value pairs separated by ','. Keys: name, wire, url, model. Example:
+//
+//	name=mock-openai,wire=openai,url=http://127.0.0.1:8081,model=mock
+//
+// Empty input yields the default single mock-openai provider so a fresh clone
+// works with `make run-mock` + `make run-gw`.
+func parseProviders(s string) ([]ProviderSpec, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return []ProviderSpec{{Name: "mock-openai", Wire: "openai", URL: "http://127.0.0.1:8081", Model: "mock"}}, nil
+	}
+	var out []ProviderSpec
+	for n, entry := range strings.Split(s, ";") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		var p ProviderSpec
+		for _, kv := range strings.Split(entry, ",") {
+			kv = strings.TrimSpace(kv)
+			if kv == "" {
+				continue
+			}
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return nil, fmt.Errorf("provider %d: %q is not key=value", n+1, kv)
+			}
+			switch strings.TrimSpace(k) {
+			case "name":
+				p.Name = strings.TrimSpace(v)
+			case "wire":
+				p.Wire = strings.TrimSpace(v)
+			case "url":
+				p.URL = strings.TrimSpace(v)
+			case "model":
+				p.Model = strings.TrimSpace(v)
+			default:
+				return nil, fmt.Errorf("provider %d: unknown key %q", n+1, k)
+			}
+		}
+		if p.Name == "" || p.URL == "" || p.Wire == "" {
+			return nil, fmt.Errorf("provider %d: name, wire and url are required", n+1)
+		}
+		if p.Wire != "openai" && p.Wire != "anthropic" {
+			return nil, fmt.Errorf("provider %d: wire must be openai or anthropic", n+1)
+		}
+		out = append(out, p)
 	}
 	return out, nil
 }

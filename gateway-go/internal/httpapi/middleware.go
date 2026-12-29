@@ -10,7 +10,24 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
 )
+
+// traceSpan starts the gateway.request span (docs/11 span tree), continuing any
+// incoming W3C traceparent, and puts it in the context. Outermost middleware so
+// the whole request — and the access log — sits under one span.
+func (s *Server) traceSpan(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := telemetry.Tracer().Start(ctx, "gateway.request")
+		defer span.End()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
 
 // requestID attaches a request ID: it honors a client-supplied X-Request-Id or
 // generates one, echoes it on the response, and puts it in the context so logs
@@ -36,6 +53,7 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		next.ServeHTTP(rec, r)
 		s.log.LogAttrs(r.Context(), levelForStatus(rec.status), "request",
 			slog.String("request_id", RequestIDFrom(r.Context())),
+			slog.String("trace_id", telemetry.TraceIDFromContext(r.Context())),
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.Int("status", rec.status),

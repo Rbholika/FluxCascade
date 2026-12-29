@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
 )
 
 // ctxKey is unexported so only this package can set these request-scoped
@@ -42,14 +43,17 @@ func RoleMaskFrom(ctx context.Context) (mask uint64, ok bool) {
 type Server struct {
 	cfg     *config.Config
 	log     *slog.Logger
+	rtr     *router.Router
 	mux     *http.ServeMux
 	ready   []ReadyCheck
 	httpSrv *http.Server
 }
 
-// New wires the mux, middleware chain and http.Server. It does not listen.
-func New(cfg *config.Config, log *slog.Logger) *Server {
-	s := &Server{cfg: cfg, log: log, mux: http.NewServeMux()}
+// New wires the mux, middleware chain and http.Server. It does not listen. rtr
+// may be nil (then the chat route is not registered — handy for tests that only
+// exercise health/auth).
+func New(cfg *config.Config, log *slog.Logger, rtr *router.Router) *Server {
+	s := &Server{cfg: cfg, log: log, rtr: rtr, mux: http.NewServeMux()}
 	s.routes()
 	s.httpSrv = &http.Server{
 		Addr:    cfg.ListenAddr,
@@ -65,14 +69,18 @@ func New(cfg *config.Config, log *slog.Logger) *Server {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
+	if s.rtr != nil {
+		s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
+	}
 }
 
 // chain applies middleware outermost-first. Execution order per request:
-// requestID → accessLog → recover → bodyLimit → auth → mux. requestID is
-// outermost so every inner layer (and the access log, even on a 401/413) can
-// see the ID; auth is innermost so only authenticated requests reach the mux.
+// traceSpan → requestID → accessLog → recover → bodyLimit → auth → mux.
+// traceSpan is outermost so the gateway.request span wraps everything and the
+// access log can record its trace_id; auth is innermost so only authenticated
+// requests reach the mux.
 func (s *Server) chain(h http.Handler) http.Handler {
-	return s.requestID(s.accessLog(s.recoverer(s.bodyLimit(s.auth(h)))))
+	return s.traceSpan(s.requestID(s.accessLog(s.recoverer(s.bodyLimit(s.auth(h))))))
 }
 
 // Handler exposes the fully wrapped handler (used by tests).

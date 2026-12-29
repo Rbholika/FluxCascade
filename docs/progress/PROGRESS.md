@@ -8,8 +8,8 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-00 | done | 6ff29ab | progress/STEP-00.md | scaffold, Makefile, CI, preflight |
 | STEP-01 | done | 8b63dca | progress/STEP-01.md | compose core/obs, ParadeDB+Redis+Jaeger |
 | STEP-02 | done | 15187f7 | progress/STEP-02.md | config, slog, health, API-key auth → role mask |
-| STEP-03 | done | see git log | progress/STEP-03.md | canonical model, Provider iface, mock upstreams |
-| STEP-04 | todo | | | day-1 checkpoint after this |
+| STEP-03 | done | 8b256d2 | progress/STEP-03.md | canonical model, Provider iface, mock upstreams |
+| STEP-04 | done | see git log | progress/STEP-04.md | traced passthrough + X-Flux headers; DAY-1 checkpoint |
 | STEP-05 | todo | | | |
 | STEP-06 | todo | | | HUMAN CHECKPOINT (MCP list + label 30) |
 | STEP-07 | todo | | | |
@@ -36,3 +36,5 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 - D9 → Accepted: ParadeDB `paradedb/paradedb:0.28.4-pg18`, verified ships pg_search 0.28.4 + pgvector 0.8.7.
 - D21, D22 → already Accepted; applied in compose (infra-only profiles, mem limits; Redis LRU working set).
 - D24 → confirmed Accepted by Richa (applies from STEP-09; not yet implemented).
+- D25 → applied in STEP-02 (API key → role mask, constant-time).
+- D26 → Accepted (new, STEP-04): go.mod directive 1.23 → 1.26 for the OTel OTLP exporter's transitive deps. Richa approved.

@@ -80,6 +80,9 @@ Any deviation from an Accepted ADR is proposed in chat first and then recorded h
 ### D25 · API key → role mask on the server side
 **Accepted.** Decision: the role mask comes only from server config keyed by API key (constant-time comparison); no client-supplied role header. Measured by: M10 + an auth test. Defense: "Authorization data never comes from the caller."
 
+### D26 · Go module directive is 1.26 (was planned as 1.23)
+**Accepted** (Richa, STEP-04). Context: the original plan pinned the `go.mod` directive at 1.23. The OpenTelemetry OTLP/HTTP trace exporter (`otlptracehttp` v1.48) transitively requires `github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0` and `golang.org/x/net v0.63.0`, both of which declare `go 1.26.0` as their minimum, so `go mod tidy` forces the directive to 1.26 — there is no 1.24/1.25 middle ground with these versions. Decision: bump the directive to 1.26 and keep current OTel. Consequences: contributors and CI need Go ≥ 1.26 (CI already selects it via `go-version-file: gateway-go/go.mod`); preflight still passes (checks ≥ 1.23). Alternatives rejected: pinning an older coordinated OTel/grpc/x-net set (fragile, older OTel), or hand-writing an OTLP/HTTP-JSON exporter to avoid the deps (custom code to maintain). Defense: "I kept the tracing stack current and let one explicit toolchain bump absorb its transitive requirements, instead of freezing observability deps or maintaining a bespoke exporter."
+
 ---
 ## Measurements log
 Moved to `18-MEASUREMENTS-LOG.md`.
