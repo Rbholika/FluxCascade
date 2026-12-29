@@ -1,0 +1,99 @@
+// Command mockupstream runs two deterministic mock providers: OpenAI chat on
+// :8081 and Anthropic messages on :8082 (docs/05 §5.3). Per-request behavior is
+// set with the X-Mock-Profile header; env vars give the base profile. These
+// mocks are the default upstream for tests and most benchmarks, so runs are
+// free and reproducible.
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/mock"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	base := baseProfileFromEnv()
+
+	openaiAddr := getenv("FLUX_MOCK_OPENAI_ADDR", "127.0.0.1:8081")
+	anthropicAddr := getenv("FLUX_MOCK_ANTHROPIC_ADDR", "127.0.0.1:8082")
+
+	openaiMux := http.NewServeMux()
+	openaiMux.HandleFunc("POST /v1/chat/completions", mock.OpenAIHandler(base))
+	anthropicMux := http.NewServeMux()
+	anthropicMux.HandleFunc("POST /v1/messages", mock.AnthropicHandler(base))
+
+	srvs := []*http.Server{
+		{Addr: openaiAddr, Handler: openaiMux},
+		{Addr: anthropicAddr, Handler: anthropicMux},
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errc := make(chan error, len(srvs))
+	for _, s := range srvs {
+		s := s
+		go func() {
+			log.Info("mock listening", "addr", s.Addr)
+			if err := s.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				errc <- err
+			}
+		}()
+	}
+
+	select {
+	case err := <-errc:
+		log.Error("mock server failed", "err", err.Error())
+		os.Exit(1)
+	case <-ctx.Done():
+		log.Info("shutdown signal received")
+	}
+
+	shctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, s := range srvs {
+		_ = s.Shutdown(shctx)
+	}
+	log.Info("stopped")
+}
+
+// baseProfileFromEnv reads FLUX_MOCK_* overrides over the default profile.
+func baseProfileFromEnv() mock.Profile {
+	p := mock.DefaultProfile()
+	if v, ok := atoi(os.Getenv("FLUX_MOCK_TTFT_MS")); ok {
+		p.TTFTms = v
+	}
+	if v, ok := atoi(os.Getenv("FLUX_MOCK_INTER_TOKEN_MS")); ok {
+		p.InterTokenMs = v
+	}
+	if v, ok := atoi(os.Getenv("FLUX_MOCK_TOKENS")); ok {
+		p.Tokens = v
+	}
+	if v, ok := atoi(os.Getenv("FLUX_MOCK_SEED")); ok {
+		p.Seed = int64(v)
+	}
+	return p
+}
+
+func atoi(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
+}
+
+func getenv(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}

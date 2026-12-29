@@ -95,8 +95,8 @@ seed: ## load tools + embeddings (STEP-07)
 run-gw: ## Run the gateway natively (STEP-02)
 	cd gateway-go && go run ./cmd/gateway
 
-run-mock: ## run mock upstreams (STEP-03)
-	@echo "not yet: defined in STEP-03"
+run-mock: ## Run the mock upstreams natively (:8081 OpenAI, :8082 Anthropic)
+	cd gateway-go && go run ./cmd/mockupstream
 
 run-ret: ## run retrieval service natively (STEP-07)
 	@echo "not yet: defined in STEP-07"

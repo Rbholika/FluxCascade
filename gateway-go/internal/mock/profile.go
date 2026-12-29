@@ -1,0 +1,102 @@
+// Package mock implements deterministic mock upstreams in the OpenAI and
+// Anthropic wire formats (docs/05 §5.3). Determinism (same seed + request →
+// same bytes) makes the whole benchmark free and replayable: a failing run can
+// be reproduced exactly (D7, D8). Chaos knobs (429, mid-stream cut, TTFT delay)
+// are seeded so faults are reproducible too.
+package mock
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"net/http"
+	"time"
+)
+
+// Profile is the per-request behavior of a mock. It can come from env defaults
+// and be overridden per request via the X-Mock-Profile header (JSON).
+type Profile struct {
+	TTFTms        int     `json:"ttft_ms"`         // delay before the first token
+	InterTokenMs  int     `json:"inter_token_ms"`  // delay between tokens
+	Tokens        int     `json:"tokens"`          // how many tokens to emit
+	P429          float64 `json:"p429"`            // probability of a 429 (seeded)
+	RetryAfterS   int     `json:"retry_after_s"`   // Retry-After on a 429
+	PMidstreamCut float64 `json:"p_midstream_cut"` // probability of cutting mid-stream
+	Seed          int64   `json:"seed"`            // RNG seed for reproducibility
+	Script        string  `json:"script"`          // path to a scripted turn (STEP-15)
+}
+
+// DefaultProfile is a calm mock: a few tokens, no delay, no chaos.
+func DefaultProfile() Profile {
+	return Profile{Tokens: 8, RetryAfterS: 1, Seed: 1}
+}
+
+// FromRequest overlays an X-Mock-Profile header (if present) onto base. Unset
+// JSON fields keep base's values (json.Unmarshal only writes present keys).
+func FromRequest(base Profile, r *http.Request) (Profile, error) {
+	p := base
+	if h := r.Header.Get("X-Mock-Profile"); h != "" {
+		if err := json.Unmarshal([]byte(h), &p); err != nil {
+			return base, fmt.Errorf("bad X-Mock-Profile header: %w", err)
+		}
+	}
+	return p, nil
+}
+
+// rng returns a fresh RNG seeded from the profile, so every request with the
+// same seed draws the same sequence.
+func (p Profile) rng() *rand.Rand { return rand.New(rand.NewSource(p.Seed)) }
+
+// decide draws a seeded coin. prob<=0 and prob>=1 don't consume a draw, keeping
+// the "no chaos" path's token sequence independent of the chaos knobs.
+func decide(prob float64, rng *rand.Rand) bool {
+	switch {
+	case prob <= 0:
+		return false
+	case prob >= 1:
+		return true
+	default:
+		return rng.Float64() < prob
+	}
+}
+
+// mockWords is a tiny deterministic vocabulary for generated tokens.
+var mockWords = []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"}
+
+// token returns the i-th generated token (trailing space so concatenation reads
+// like words). The content is drawn from the seeded RNG.
+func token(rng *rand.Rand) string { return mockWords[rng.Intn(len(mockWords))] + " " }
+
+// mockInputTokens is len(body)/4 rounded up — a stand-in, NOT a real tokenizer
+// (labeled "mock tokens" wherever it surfaces; D8 keeps mock/real separate).
+func mockInputTokens(body []byte) int { return (len(body) + 3) / 4 }
+
+func msDur(ms int) time.Duration { return time.Duration(ms) * time.Millisecond }
+
+// sleepCtx waits d, or returns false immediately if ctx is cancelled first. A
+// zero/negative d still reports cancellation so loops stop promptly on a client
+// disconnect (this is how we prove no goroutine leaks).
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		select {
+		case <-ctx.Done():
+			return false
+		default:
+			return true
+		}
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+const (
+	mockID    = "chatcmpl-mock"
+	mockModel = "mock"
+)
