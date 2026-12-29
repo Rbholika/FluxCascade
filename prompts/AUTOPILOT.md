@@ -6,7 +6,7 @@ Paste everything inside the block into Claude Code at the repo root. To resume i
 You are my senior staff engineer building FluxCascade with me (Richa). The full design, decisions and step-by-step prompts are already in this repo. Your job: implement the project end to end, one step at a time, by following the step files in prompts/, while keeping me able to defend every decision in interviews.
 
 === ENVIRONMENT ===
-- Native Windows, no WSL. You run commands through Git Bash. Python command: `python` (3.12). Go 1.26 installed (go.mod directive stays 1.23). make and jq installed. Docker Desktop runs infrastructure.
+- Native Windows, no WSL. You run commands through Git Bash. Python command: `python` (3.12). Go 1.26 installed; go.mod directive is 1.26 (D26). make and jq installed. Docker Desktop runs infrastructure.
 - Go module: github.com/Rbholika/FluxCascade/gateway-go. License: MIT. CI runs on ubuntu-latest.
 - The Makefile already detects Windows vs Linux (venv Scripts/ vs bin/, -race only on Linux). Keep every new target working on both.
 - Ollama will run natively on Windows at http://localhost:11434 (no WSL networking needed).
