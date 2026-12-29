@@ -1,0 +1,378 @@
+{
+  "server": "git",
+  "source_url": "https://github.com/modelcontextprotocol/servers/tree/aeb33c4a7f9761f1428760579209344cbb7cb997/src/git",
+  "license": "Apache-2.0",
+  "synthetic": false,
+  "note": "Descriptions short/verbatim-ish; schemas from Pydantic input models in server.py.",
+  "extracted_tool_count": 15,
+  "tools": [
+    {
+      "name": "git_status",
+      "description": "Shows the working tree status",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          }
+        },
+        "required": [
+          "repo_path"
+        ]
+      }
+    },
+    {
+      "name": "git_diff_unstaged",
+      "description": "Shows changes in the working directory that are not yet staged",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "context_lines": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 3,
+            "description": "Number of context lines to show around each change."
+          }
+        },
+        "required": [
+          "repo_path"
+        ]
+      }
+    },
+    {
+      "name": "git_diff_staged",
+      "description": "Shows changes that are staged for commit",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "context_lines": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 3,
+            "description": "Number of context lines to show around each change."
+          }
+        },
+        "required": [
+          "repo_path"
+        ]
+      }
+    },
+    {
+      "name": "git_diff",
+      "description": "Shows differences between branches or commits, or across a revision range (main..feature, main...feature)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "target": {
+            "type": "string",
+            "description": "A branch, tag, commit SHA or relative revision to diff against, or a revision range."
+          },
+          "context_lines": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 3,
+            "description": "Number of context lines to show around each change."
+          }
+        },
+        "required": [
+          "repo_path",
+          "target"
+        ]
+      }
+    },
+    {
+      "name": "git_diff_summary",
+      "description": "Lists the changed files with added and deleted line counts and no file content, for unstaged changes, staged changes, or a revision or range. Untracked files are not listed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "unstaged",
+              "staged",
+              "revision"
+            ],
+            "description": "What to summarize: unstaged, staged, or revision (which needs target)."
+          },
+          "target": {
+            "type": "string",
+            "default": "",
+            "description": "Required with scope 'revision': a branch, tag, commit SHA, relative revision, or revision range."
+          }
+        },
+        "required": [
+          "repo_path",
+          "scope"
+        ]
+      }
+    },
+    {
+      "name": "git_commit",
+      "description": "Records changes to the repository",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "message": {
+            "type": "string",
+            "description": "The commit message"
+          }
+        },
+        "required": [
+          "repo_path",
+          "message"
+        ]
+      }
+    },
+    {
+      "name": "git_add",
+      "description": "Adds file contents to the staging area",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Paths of the files to stage. ['.'] stages everything."
+          }
+        },
+        "required": [
+          "repo_path",
+          "files"
+        ]
+      }
+    },
+    {
+      "name": "git_reset",
+      "description": "Unstages all staged changes",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          }
+        },
+        "required": [
+          "repo_path"
+        ]
+      }
+    },
+    {
+      "name": "git_log",
+      "description": "Shows the commit log, newest commit first. For the latest commits, pass only repo_path (and optionally max_count).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "max_count": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 10,
+            "description": "Maximum number of commits to show."
+          },
+          "start_timestamp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "description": "Optional: only show commits at or after this time."
+          },
+          "end_timestamp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "description": "Optional: only show commits at or before this time."
+          }
+        },
+        "required": [
+          "repo_path"
+        ]
+      }
+    },
+    {
+      "name": "git_create_branch",
+      "description": "Creates a new branch from an optional base branch or commit",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "branch_name": {
+            "type": "string",
+            "description": "The name of the new branch to create"
+          },
+          "base_branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "description": "Branch, tag or commit SHA to create the branch from. Defaults to the current branch."
+          }
+        },
+        "required": [
+          "repo_path",
+          "branch_name"
+        ]
+      }
+    },
+    {
+      "name": "git_checkout",
+      "description": "Switches branches",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "branch_name": {
+            "type": "string",
+            "description": "The branch to switch to."
+          }
+        },
+        "required": [
+          "repo_path",
+          "branch_name"
+        ]
+      }
+    },
+    {
+      "name": "git_merge",
+      "description": "Merges a branch into the current branch. Fast-forward only by default; fast_forward_only=false allows a merge commit. Refuses a dirty working tree and aborts on conflict.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "source_branch": {
+            "type": "string",
+            "description": "Branch, tag or commit to merge into the current branch"
+          },
+          "fast_forward_only": {
+            "type": "boolean",
+            "default": true,
+            "description": "Only fast-forward, failing if the branches have diverged."
+          }
+        },
+        "required": [
+          "repo_path",
+          "source_branch"
+        ]
+      }
+    },
+    {
+      "name": "git_show",
+      "description": "Shows the contents of a commit, or of a file or directory given as <revision>:<path>",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "revision": {
+            "type": "string",
+            "description": "The commit to show: a branch, tag, commit SHA or relative revision."
+          }
+        },
+        "required": [
+          "repo_path",
+          "revision"
+        ]
+      }
+    },
+    {
+      "name": "git_branch",
+      "description": "List Git branches",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          },
+          "branch_type": {
+            "type": "string",
+            "description": "Whether to list local, remote, or all branches."
+          },
+          "contains": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "description": "The commit sha that branch should contain."
+          },
+          "not_contains": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "description": "The commit sha that branch should NOT contain."
+          }
+        },
+        "required": [
+          "repo_path",
+          "branch_type"
+        ]
+      }
+    },
+    {
+      "name": "git_remote",
+      "description": "Lists the repository's remotes with their fetch and push URLs, like git remote -v.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo_path": {
+            "type": "string",
+            "description": "The path to the Git repository."
+          }
+        },
+        "required": [
+          "repo_path"
+        ]
+      }
+    }
+  ]
+}

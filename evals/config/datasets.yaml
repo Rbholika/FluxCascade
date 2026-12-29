@@ -1,0 +1,21 @@
+# Dataset generation config (STEP-06). All tunables that affect the catalog live
+# here so a result row's config_hash captures them.
+seed: 42
+
+catalog:
+  # Keep synthetic tools at most this fraction of the whole catalog, so recall
+  # numbers are not dominated by easy synthetic rows. Distractor count is derived:
+  #   distractors = min(target_total - n_real, floor(n_real * f/(1-f)))
+  # With f=0.5 that is min(target_total - n_real, n_real), i.e. never more
+  # distractors than real tools.
+  synthetic_fraction_max: 0.5
+  target_total: 260          # ~a few hundred (docs/07 §7.2); with 129 real -> 129 distractors
+
+queries:
+  target: 150                # ~150 (docs/07 §7.2)
+  batch_size: 10             # queries per LLM call
+  human_check_sample: 30     # rows Richa hand-labels
+  # Request budget guard: gen_queries aborts if planned calls exceed this.
+  # Overridable by env FLUX_BENCH_MAX_REAL_REQUESTS.
+  max_real_requests: 30
+  model: "gemini-2.0-flash"  # eval model (free tier); VERIFY V2 before calling

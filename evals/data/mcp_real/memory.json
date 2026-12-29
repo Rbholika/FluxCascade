@@ -1,0 +1,281 @@
+{
+  "server": "memory",
+  "source_url": "https://github.com/modelcontextprotocol/servers/tree/aeb33c4a7f9761f1428760579209344cbb7cb997/src/memory",
+  "license": "Apache-2.0",
+  "synthetic": false,
+  "note": "Descriptions paraphrased; item schemas from source, outer wrappers partly summary-derived.",
+  "extracted_tool_count": 9,
+  "tools": [
+    {
+      "name": "create_entities",
+      "description": "Creates new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier entity in the same call, is skipped. Use add_observations for existing entities.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The name of the entity"
+                },
+                "entityType": {
+                  "type": "string",
+                  "description": "The type of the entity"
+                },
+                "observations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "An array of observation contents associated with the entity"
+                }
+              },
+              "required": [
+                "name",
+                "entityType",
+                "observations"
+              ]
+            }
+          }
+        },
+        "required": [
+          "entities"
+        ]
+      }
+    },
+    {
+      "name": "create_relations",
+      "description": "Creates relations between existing entities, written in active voice. Relations already in the graph, or repeated in the same call, are skipped.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "description": "The name of the entity where the relation starts"
+                },
+                "to": {
+                  "type": "string",
+                  "description": "The name of the entity where the relation ends"
+                },
+                "relationType": {
+                  "type": "string",
+                  "description": "The type of the relation"
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "relationType"
+              ]
+            }
+          }
+        },
+        "required": [
+          "relations"
+        ]
+      }
+    },
+    {
+      "name": "add_observations",
+      "description": "Adds observations to existing entities. If any named entity does not exist, the whole call fails and nothing is saved.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "observations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "entityName": {
+                  "type": "string"
+                },
+                "contents": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "entityName",
+                "contents"
+              ]
+            }
+          }
+        },
+        "required": [
+          "observations"
+        ]
+      }
+    },
+    {
+      "name": "delete_entities",
+      "description": "Deletes whole entities along with their relations and observations. Irreversible.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entityNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "entityNames"
+        ]
+      }
+    },
+    {
+      "name": "delete_observations",
+      "description": "Deletes specific observations from entities. Each observation must match its exact text.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "deletions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "entityName": {
+                  "type": "string"
+                },
+                "observations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "entityName",
+                "observations"
+              ]
+            }
+          }
+        },
+        "required": [
+          "deletions"
+        ]
+      }
+    },
+    {
+      "name": "delete_relations",
+      "description": "Deletes relations matched exactly on from, to and relationType, keeping the entities. Irreversible.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "description": "The name of the entity where the relation starts"
+                },
+                "to": {
+                  "type": "string",
+                  "description": "The name of the entity where the relation ends"
+                },
+                "relationType": {
+                  "type": "string",
+                  "description": "The type of the relation"
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "relationType"
+              ]
+            }
+          }
+        },
+        "required": [
+          "relations"
+        ]
+      }
+    },
+    {
+      "name": "read_graph",
+      "description": "Reads the graph. With no options it returns everything. entityTypes filters by exact type; observationLimit 0 returns names, types and counts only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entityTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Return only entities whose entityType is one of these (exact match)."
+          },
+          "observationLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Return at most this many observations per entity. Use 0 for counts only."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "search_nodes",
+      "description": "Case-insensitive search over entity names, types and observations. Returns matching entities and the relations that touch them.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "The search query to match against entity names, types, and observation content"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Return at most this many matching entities."
+          },
+          "observationLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Return at most this many observations per entity."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    },
+    {
+      "name": "open_nodes",
+      "description": "Retrieves entities by exact name, with their relations. Unknown names are skipped.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "observationLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Return at most this many observations per entity."
+          }
+        },
+        "required": [
+          "names"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "server": "time",
+  "source_url": "https://github.com/modelcontextprotocol/servers/tree/aeb33c4a7f9761f1428760579209344cbb7cb997/src/time",
+  "license": "Apache-2.0",
+  "synthetic": false,
+  "note": "timezone params default to the server's local timezone at runtime (tzlocal); no literal default stored.",
+  "extracted_tool_count": 3,
+  "tools": [
+    {
+      "name": "get_current_time",
+      "description": "Get current time in a specific timezone",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "timezone": {
+            "type": "string",
+            "description": "IANA timezone name (e.g., 'America/New_York', 'Europe/London'). Optional: defaults to the server's local timezone when omitted."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "convert_time",
+      "description": "Convert time between timezones",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_timezone": {
+            "type": "string",
+            "description": "Source IANA timezone name. Optional: defaults to the server's local timezone when omitted."
+          },
+          "time": {
+            "type": "string",
+            "description": "Time to convert in 24-hour format: HH:MM, HH:MM:SS or HH:MM:SS.ffffff"
+          },
+          "target_timezone": {
+            "type": "string",
+            "description": "Target IANA timezone name. Optional: defaults to the server's local timezone when omitted."
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null,
+            "description": "Calendar date (YYYY-MM-DD) of the time in the source timezone; defaults to today there."
+          }
+        },
+        "required": [
+          "time"
+        ]
+      }
+    },
+    {
+      "name": "get_time_ago",
+      "description": "Get the time a given number of days, hours, minutes and seconds ago in a specific timezone",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "timezone": {
+            "type": "string",
+            "description": "IANA timezone name. Optional: defaults to the server's local timezone when omitted."
+          },
+          "days_ago": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Whole days before now"
+          },
+          "hours_ago": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Whole hours before now"
+          },
+          "minutes_ago": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Whole minutes before now"
+          },
+          "seconds_ago": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Whole seconds before now"
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}

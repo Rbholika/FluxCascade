@@ -1,0 +1,48 @@
+{
+  "server": "fetch",
+  "source_url": "https://github.com/modelcontextprotocol/servers/tree/aeb33c4a7f9761f1428760579209344cbb7cb997/src/fetch",
+  "license": "Apache-2.0",
+  "synthetic": false,
+  "extracted_tool_count": 1,
+  "tools": [
+    {
+      "name": "fetch",
+      "description": "Fetches a URL from the internet and optionally extracts its contents as markdown.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "URL to fetch"
+          },
+          "max_length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999,
+            "default": 5000,
+            "description": "Maximum number of characters to return."
+          },
+          "start_index": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "On return output starting at this character index, useful if a previous fetch was truncated and more context is required."
+          },
+          "raw": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return the response body without HTML simplification."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "description": "How long to wait, in milliseconds, to connect and for each read before giving up."
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  ]
+}

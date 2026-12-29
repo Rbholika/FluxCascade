@@ -1,0 +1,109 @@
+"""STEP-06 dataset tests: generator determinism, role-rule coverage, query
+schema validation, and catalog (V10) shape."""
+from __future__ import annotations
+
+import json
+
+import pytest
+from fluxbench.datasets import catalog, distractors, roles
+from fluxbench.datasets.gen_queries import QueryRow
+from pydantic import ValidationError
+
+RULES = roles.load_rules()
+BIT = RULES.role_bits
+
+
+def _mask(*role_names: str) -> int:
+    m = 0
+    for r in role_names:
+        m |= 1 << BIT[r]
+    return m
+
+
+# ----- generator determinism -----------------------------------------------
+
+def test_distractors_deterministic():
+    cfg = distractors.load_config()
+    reals = catalog.load_real_tools()
+    a = distractors.generate(cfg, RULES, reals)
+    b = distractors.generate(cfg, RULES, reals)
+    assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+    # synthetic stays at most ~50% of the catalog
+    assert a["synthetic_fraction"] <= 0.5 + 1e-9
+
+
+# ----- role-rule coverage + spot checks ------------------------------------
+
+def test_every_tool_gets_nonzero_mask():
+    reals = catalog.load_real_tools()
+    cfg = distractors.load_config()
+    dist = distractors.generate(cfg, RULES, reals)
+    for t in reals:
+        assert roles.role_mask(t.name, t.server, RULES) != 0, t.id
+    for t in dist["tools"]:
+        assert t["role_mask"] != 0, t["qualified_name"]
+
+
+@pytest.mark.parametrize("name,server,expected", [
+    ("delete_file", "filesys-pro", _mask("admin")),                 # destructive -> admin only
+    ("delete_directory", "filesys-pro", _mask("admin")),
+    ("get_file_contents", "github-official", _mask("developer", "sre", "admin")),
+    ("create_pull_request", "github-official", _mask("sre", "admin")),   # write
+    ("merge_pull_request", "github-official", _mask("sre", "admin")),
+    ("query", "postgres", _mask("developer", "sre", "admin", "analyst")),  # data read -> analyst too
+    ("list_incidents", "grafana", _mask("developer", "sre", "admin", "analyst")),
+    ("git_status", "git", _mask("developer", "sre", "admin")),      # read, not a data server -> no analyst
+])
+def test_role_mask_spot_checks(name, server, expected):
+    assert roles.role_mask(name, server, RULES) == expected
+
+
+def test_admin_sees_everything():
+    reals = catalog.load_real_tools()
+    for t in reals:
+        assert roles.role_mask(t.name, t.server, RULES) & (1 << BIT["admin"])
+
+
+# ----- query schema ---------------------------------------------------------
+
+def test_queryrow_accepts_valid():
+    row = QueryRow(id="q0001", query="list open issues in the repo",
+                   gold_tools=["github-archived/list_issues"], type="keyword")
+    assert row.gold_tools == ["github-archived/list_issues"]
+    assert row.synthetic is True and row.human_checked is False
+
+
+def test_queryrow_rejects_bad():
+    with pytest.raises(ValidationError):
+        QueryRow(id="q", query="x", gold_tools=[])            # too few gold tools
+    with pytest.raises(ValidationError):
+        QueryRow(id="q", query="ok query", gold_tools=["a", "b", "c"])  # too many
+    with pytest.raises(ValidationError):
+        QueryRow(id="q", query="ok", gold_tools=["a"], extra="nope")    # extra field
+
+
+def test_queries_file_valid_if_present():
+    path = catalog.DATA_DIR / "queries.jsonl"
+    if not path.exists():
+        pytest.skip("queries.jsonl not generated yet (gated on the Gemini checkpoint)")
+    real_ids = {t.id for t in catalog.load_real_tools()}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = QueryRow.model_validate_json(line)   # schema
+        for g in row.gold_tools:
+            assert g in real_ids, f"gold tool {g} not a real tool id"
+
+
+# ----- catalog V10 shape ----------------------------------------------------
+
+def test_real_catalog_v10_shape():
+    reals = catalog.load_real_tools()
+    assert len(reals) > 50
+    ids = set()
+    for t in reals:
+        assert t.name and isinstance(t.description, str)
+        assert t.input_schema.get("type") == "object"
+        assert t.search_text().strip()
+        assert t.id not in ids, f"duplicate id {t.id}"
+        ids.add(t.id)

@@ -1,0 +1,396 @@
+{
+  "server": "filesystem",
+  "source_url": "https://github.com/modelcontextprotocol/servers/tree/aeb33c4a7f9761f1428760579209344cbb7cb997/src/filesystem",
+  "license": "Apache-2.0",
+  "synthetic": false,
+  "note": "Descriptions are faithful paraphrases (verbatim quoting constrained at extraction); schemas transcribed from server.ts.",
+  "extracted_tool_count": 18,
+  "tools": [
+    {
+      "name": "read_file",
+      "description": "Read the complete contents of a file as UTF-8 text. DEPRECATED: Use read_text_file instead.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file to read as text. Absolute, or relative to an allowed directory."
+          },
+          "tail": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "If provided, returns only the last N lines of the file"
+          },
+          "head": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "If provided, returns only the first N lines of the file"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "read_text_file",
+      "description": "Reads a file's full contents as text, always decoded as UTF-8. Supports head or tail to read only the first or last N lines. A file with a NUL byte near the start is refused as binary unless head or tail is given. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file to read as text. Absolute, or relative to an allowed directory."
+          },
+          "tail": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "If provided, returns only the last N lines of the file"
+          },
+          "head": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "If provided, returns only the first N lines of the file"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "read_media_file",
+      "description": "Reads a file and returns its bytes base64-encoded with a MIME type chosen from the file extension only. Image and audio extensions return image or audio content; other files return an embedded resource. Use read_text_file for UTF-8 text. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The image, audio or other file to read as base64. Absolute, or relative to an allowed directory."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "read_multiple_files",
+      "description": "Reads several files in one call and returns each with its path as a header. Failed reads are reported per file and do not stop the others. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Array of file paths to read. Each path must point to a valid file within allowed directories."
+          }
+        },
+        "required": [
+          "paths"
+        ]
+      }
+    },
+    {
+      "name": "write_file",
+      "description": "Creates a new file or fully overwrites an existing one with the given text, without warning. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file to create, or to overwrite if it exists; its parent directory must exist."
+          },
+          "content": {
+            "type": "string",
+            "description": "The complete text the file will contain, replacing any it had"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ]
+      }
+    },
+    {
+      "name": "append_file",
+      "description": "Appends text to the end of a file, creating it if missing. Existing content is never changed. The text is appended exactly as given, with no newline added. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file to append to; it is created if it does not exist."
+          },
+          "content": {
+            "type": "string",
+            "description": "Text to append, exactly as given. No newline is added."
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ]
+      }
+    },
+    {
+      "name": "edit_file",
+      "description": "Makes line-based text edits. Edits apply in order, each replacing the first match of oldText with newText. If any edit has no match, nothing is written. Returns a git-style diff. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The text file to edit. Absolute, or relative to an allowed directory."
+          },
+          "edits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "oldText": {
+                  "type": "string",
+                  "description": "Text to search for; matching rules described in the tool description."
+                },
+                "newText": {
+                  "type": "string",
+                  "description": "Text to replace with"
+                }
+              },
+              "required": [
+                "oldText",
+                "newText"
+              ]
+            },
+            "description": "The replacements to make, applied in order."
+          },
+          "dryRun": {
+            "type": "boolean",
+            "default": false,
+            "description": "Preview changes using git-style diff format"
+          }
+        },
+        "required": [
+          "path",
+          "edits"
+        ]
+      }
+    },
+    {
+      "name": "create_directory",
+      "description": "Creates a directory, including missing parents. An existing directory is left alone and the call succeeds. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The directory to create, with any missing parents."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "list_directory",
+      "description": "Lists the entries directly inside a directory, one line each, marked [FILE] or [DIR]. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The directory to list. Absolute, or relative to an allowed directory."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "list_directory_with_sizes",
+      "description": "Lists the entries directly inside a directory with each file's size, marked [FILE] or [DIR], sorted by name or by size (largest first). Ends with totals. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The directory to list. Absolute, or relative to an allowed directory."
+          },
+          "sortBy": {
+            "type": "string",
+            "enum": [
+              "name",
+              "size"
+            ],
+            "default": "name",
+            "description": "Sort entries by name or size"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "directory_tree",
+      "description": "Returns a recursive tree of files and directories as JSON, each entry with name, type and, for directories, a children array. Depth can be limited. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The directory at the root of the tree."
+          },
+          "excludePatterns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Patterns for entries to leave out, matched against each entry's path relative to path."
+          },
+          "depth": {
+            "type": "integer",
+            "description": "How many levels to descend: 1 lists only the entries directly in path. Omit for the whole tree. Must be greater than 0."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "move_file",
+      "description": "Moves or renames a file or directory, including across directories. Fails if the destination exists. Refuses a symbolic-link source. Both paths must be in allowed directories.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The file or directory to move or rename."
+          },
+          "destination": {
+            "type": "string",
+            "description": "Its new path, including the name; nothing may exist there yet."
+          }
+        },
+        "required": [
+          "source",
+          "destination"
+        ]
+      }
+    },
+    {
+      "name": "copy_file",
+      "description": "Copies one regular file and keeps its permissions and modification time. Directories are not copied. Never overwrites an existing destination.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The file to copy"
+          },
+          "destination": {
+            "type": "string",
+            "description": "Where to create the copy; nothing may exist there yet"
+          }
+        },
+        "required": [
+          "source",
+          "destination"
+        ]
+      }
+    },
+    {
+      "name": "delete_file",
+      "description": "Permanently deletes one file, with no trash or undo. Asks the user to confirm first. Refuses directories and symbolic links.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file to delete. Absolute, or relative to an allowed directory."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "delete_directory",
+      "description": "Permanently deletes one empty directory. Refuses any directory with contents, including hidden files. Asks the user to confirm first. Refuses allowed root directories and symbolic links.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The empty directory to delete."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "search_files",
+      "description": "Finds files and directories by name only, never by content. Matches a case-sensitive glob against paths relative to path. Allowed directories only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The directory to search under."
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Glob matched against each entry's path relative to path."
+          },
+          "excludePatterns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Patterns for entries to leave out."
+          }
+        },
+        "required": [
+          "path",
+          "pattern"
+        ]
+      }
+    },
+    {
+      "name": "get_file_info",
+      "description": "Retrieves detailed metadata about a file or directory, including size, times, permissions, type and hard-link count.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file or directory to describe."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "list_allowed_directories",
+      "description": "Lists the directories the server can access, plus a section for read-only directories when any are configured.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  ]
+}

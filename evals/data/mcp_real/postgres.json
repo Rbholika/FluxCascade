@@ -1,0 +1,21 @@
+{
+  "server": "postgres",
+  "source_url": "https://github.com/modelcontextprotocol/servers-archived/tree/9be4674d1ddf8c469e6461a27a337eeb65f76c2e/src/postgres",
+  "license": "MIT",
+  "synthetic": false,
+  "extracted_tool_count": 1,
+  "tools": [
+    {
+      "name": "query",
+      "description": "Run a read-only SQL query",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sql": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

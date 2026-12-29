@@ -1,0 +1,41 @@
+# RBAC role rules (D13). Policy is data: a tool's role_mask is derived from its
+# name (verb/sensitivity) and server domain by the rules below, so it can be
+# reviewed without reading code. Applied to BOTH real tools (at seed time) and
+# distractors. Bits must match sql/005_seed_roles.sql.
+roles:
+  developer: 0
+  sre: 1
+  admin: 2
+  analyst: 3
+
+# Admin sees everything, so the admin bit is always set -> every mask is non-zero
+# (also satisfies the DB CHECK role_mask <> 0).
+admin_sees_all: true
+
+# First matching rule wins. Matching is case-insensitive substring on the tool
+# name. 'roles' lists which roles (besides admin) can see the tool.
+verb_rules:
+  - name: destructive        # delete / drop / reset / remove / destroy -> admin only
+    match_any: ["delete", "destroy", "drop", "reset", "remove"]
+    roles: []
+  - name: write              # mutating verbs -> sre (+ admin)
+    match_any: ["create", "update", "write", "post_message", "add_", "push", "commit",
+                "merge", "reply", "reaction", "fork", "edit", "append", "install",
+                "_write", "silences_write", "annotation"]
+    roles: [sre]
+  - name: read               # read/query verbs -> developer + sre (+ admin)
+    match_any: ["get", "list", "read", "search", "describe", "query", "fetch",
+                "status", "diff", "log", "show", "branch", "remote", "tree",
+                "current_time", "time_ago", "convert", "info", "history",
+                "channels", "users", "stats", "rules_read", "silences_read"]
+    roles: [developer, sre]
+
+# Anything unmatched above -> developer + sre (+ admin).
+default_roles: [developer, sre]
+
+# Analyst (bit 3) sees only data/query tools: read/query verbs on data,
+# database, observability or search servers.
+analyst:
+  data_servers: [sqlite, postgres, grafana, brave-search]
+  read_verbs: ["get", "list", "read", "search", "describe", "query", "fetch",
+               "stats", "metric", "label", "dashboard", "datasource", "incidents"]
