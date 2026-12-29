@@ -109,7 +109,7 @@ Rules: the RBAC predicate appears in **every** CTE. Ties break by name, so resul
 | 1 | sre | developer tools + infra read + restarts |
 | 2 | admin | everything, including destructive tools |
 | 3 | analyst | data/query tools only |
-The 64-role ceiling comes from `bigint` (D13). At scale this would become a roles join table or Postgres RLS (future work).
+The 64-role ceiling comes from `bigint` (D13). Usable bits are 0..62: `bigint` is signed, so bit 63 is reserved (the gateway rejects a role mask with bit 63 set). At scale this would become a roles join table or Postgres RLS (future work).
 
 ## 4.5 Redis key schema
 | Key | Value | TTL (config) | Written by |

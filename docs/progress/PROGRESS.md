@@ -1,13 +1,14 @@
 # Progress
 
-Source of truth for where we are. One row per step.
+Source of truth for where we are. One row per step. Commit column: a hash for
+completed steps, "see git log" for the step in progress (avoids amend loops).
 
 | Step | Status | Commit | Report | Notes |
 |---|---|---|---|---|
 | STEP-00 | done | 6ff29ab | progress/STEP-00.md | scaffold, Makefile, CI, preflight |
 | STEP-01 | done | 8b63dca | progress/STEP-01.md | compose core/obs, ParadeDB+Redis+Jaeger |
-| STEP-02 | done | (this) | progress/STEP-02.md | config, slog, health, API-key auth → role mask |
-| STEP-03 | todo | | | |
+| STEP-02 | done | 15187f7 | progress/STEP-02.md | config, slog, health, API-key auth → role mask |
+| STEP-03 | doing | see git log | progress/STEP-03.md | canonical model, Provider iface, mock upstreams |
 | STEP-04 | todo | | | day-1 checkpoint after this |
 | STEP-05 | todo | | | |
 | STEP-06 | todo | | | HUMAN CHECKPOINT (MCP list + label 30) |

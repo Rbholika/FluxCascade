@@ -17,7 +17,9 @@ func TestParseAPIKeys(t *testing.T) {
 		{name: "multiple", in: "devkey:1,adminkey:6", want: []APIKey{{"devkey", 1}, {"adminkey", 6}}},
 		{name: "spaces trimmed", in: " devkey:1 , adminkey:6 ", want: []APIKey{{"devkey", 1}, {"adminkey", 6}}},
 		{name: "key may contain colon", in: "ns:key:4", want: []APIKey{{"ns:key", 4}}},
-		{name: "large mask", in: "k:18446744073709551615", want: []APIKey{{"k", 1<<64 - 1}}},
+		{name: "max legal mask (bit 62)", in: "k:9223372036854775807", want: []APIKey{{"k", maxRoleMask}}},
+		{name: "bit 63 rejected", in: "k:9223372036854775808", wantErr: true},
+		{name: "mask overflows uint64", in: "k:18446744073709551616", wantErr: true},
 		{name: "no colon", in: "devkey", wantErr: true},
 		{name: "empty mask", in: "devkey:", wantErr: true},
 		{name: "non-numeric mask", in: "devkey:abc", wantErr: true},
@@ -62,8 +64,8 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if c.ListenAddr != ":8080" {
-		t.Errorf("ListenAddr = %q, want :8080", c.ListenAddr)
+	if c.ListenAddr != "127.0.0.1:8080" {
+		t.Errorf("ListenAddr = %q, want 127.0.0.1:8080", c.ListenAddr)
 	}
 	if c.MaxBodyBytes != 1<<20 {
 		t.Errorf("MaxBodyBytes = %d, want %d", c.MaxBodyBytes, 1<<20)

@@ -32,10 +32,19 @@ type Config struct {
 
 // Defaults in code (CLAUDE.md convention).
 const (
-	defaultListenAddr      = ":8080"
+	// Loopback by default to match the 127.0.0.1 compose bindings: no LAN
+	// exposure of a dev gateway, and no Windows firewall prompt. Override with
+	// FLUX_LISTEN_ADDR=:8080 to listen on all interfaces.
+	defaultListenAddr      = "127.0.0.1:8080"
 	defaultMaxBodyBytes    = 1 << 20 // 1 MiB; raise via FLUX_MAX_BODY_BYTES for big histories
 	defaultShutdownTimeout = 10 * time.Second
 )
+
+// maxRoleMask is the largest legal role mask. Go stores the mask in a uint64,
+// but Postgres `bigint` is signed, so bit 63 would round-trip as a negative
+// value (D13). We restrict masks to bits 0..62 to keep the two representations
+// identical.
+const maxRoleMask uint64 = (1 << 63) - 1
 
 // Load reads FLUX_* env vars into a Config and validates it.
 func Load() (*Config, error) {
@@ -109,7 +118,11 @@ func parseAPIKeys(s string) ([]APIKey, error) {
 		key, maskStr := pair[:i], pair[i+1:]
 		mask, err := strconv.ParseUint(maskStr, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("entry %d: mask must be an integer in 0..2^64-1", n+1)
+			return nil, fmt.Errorf("entry %d: mask must be an integer in 0..2^63-1", n+1)
+		}
+		if mask > maxRoleMask {
+			// bit 63 set: would be negative as a Postgres signed bigint (D13).
+			return nil, fmt.Errorf("entry %d: mask uses bit 63; only bits 0..62 are allowed", n+1)
 		}
 		if seen[key] {
 			return nil, fmt.Errorf("entry %d: duplicate API key", n+1)
