@@ -3,7 +3,7 @@
   "source_url": "https://github.com/modelcontextprotocol/servers/tree/aeb33c4a7f9761f1428760579209344cbb7cb997/src/git",
   "license": "Apache-2.0",
   "synthetic": false,
-  "note": "Descriptions short/verbatim-ish; schemas from Pydantic input models in server.py.",
+  "note": "Descriptions short/verbatim-ish; schemas from Pydantic input models in server.py. Tool descriptions re-extracted verbatim from source (see extract_notes.md).",
   "extracted_tool_count": 15,
   "tools": [
     {
@@ -95,7 +95,7 @@
     },
     {
       "name": "git_diff_summary",
-      "description": "Lists the changed files with added and deleted line counts and no file content, for unstaged changes, staged changes, or a revision or range. Untracked files are not listed.",
+      "description": "Lists the changed files with their added and deleted line counts, without any file content, for unstaged changes, staged changes, or a revision or revision range. Untracked files are not listed",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -188,7 +188,7 @@
     },
     {
       "name": "git_log",
-      "description": "Shows the commit log, newest commit first. For the latest commits, pass only repo_path (and optionally max_count).",
+      "description": "Shows the commit log, newest commit first. For the latest commits, pass only repo_path (and optionally max_count). start_timestamp and end_timestamp are optional filters for a date range: omit them unless a specific period is asked for, because a range that holds no commits returns none.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -276,7 +276,7 @@
     },
     {
       "name": "git_merge",
-      "description": "Merges a branch into the current branch. Fast-forward only by default; fast_forward_only=false allows a merge commit. Refuses a dirty working tree and aborts on conflict.",
+      "description": "Merges a branch into the current branch. Fast-forward only unless fast_forward_only is false; refuses a dirty working tree, and aborts a merge that conflicts, restoring HEAD and the tracked files (as git merge --abort does)",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -360,7 +360,7 @@
     },
     {
       "name": "git_remote",
-      "description": "Lists the repository's remotes with their fetch and push URLs, like git remote -v.",
+      "description": "Lists the repository's remotes with their fetch and push URLs, like `git remote -v`. Credentials embedded in a URL's userinfo, query values or fragment are shown as <redacted>; path segments are shown as configured",
       "inputSchema": {
         "type": "object",
         "properties": {

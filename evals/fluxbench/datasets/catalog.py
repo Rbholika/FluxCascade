@@ -3,20 +3,53 @@ needs (param names, search_text per D18)."""
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
+
+import yaml
 
 # evals/fluxbench/datasets/catalog.py -> parents[2] == evals/
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 MCP_REAL_DIR = DATA_DIR / "mcp_real"
+CONFIG_PATH = DATA_DIR.parent / "config" / "datasets.yaml"
+
+# OpenAI function names allow [a-zA-Z0-9_-], max 64 (V7:
+# https://developers.openai.com/api/reference/resources/chat — "Must be a-z,
+# A-Z, 0-9, or contain underscores and dashes, with a maximum length of 64").
+# Anthropic allows the same charset up to 128 (V8:
+# https://platform.claude.com/docs/en/api/messages — tool name
+# ^[a-zA-Z0-9_-]{1,128}$). 64 is the safe intersection, so every catalog id
+# must match this and be a valid function name on both providers.
+ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 
-def qualified_id(server: str, name: str) -> str:
-    """Canonical catalog id. MCP tool names are unique only within a server, and
-    the catalog deliberately mixes servers with overlapping names (confusables),
-    so the globally-unique id (and tools.name, and queries' gold_tools) is
-    server-qualified. search_text still uses the bare tool name (D18)."""
-    return f"{server}/{name}"
+@cache
+def load_server_aliases(path: Path | str = CONFIG_PATH) -> tuple[tuple[str, str], ...]:
+    """Short prefixes for long server ids (recorded in SOURCES.md). Returns a
+    hashable tuple (cacheable); callers treat it as a dict."""
+    d = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    return tuple((d.get("server_aliases") or {}).items())
+
+
+def qualified_id(server: str, name: str, aliases: dict[str, str] | None = None) -> str:
+    """Canonical catalog id `<server>__<tool>`. MCP tool names are unique only
+    within a server, and the catalog deliberately mixes servers with overlapping
+    names (confusables), so the globally-unique id (and tools.name, and queries'
+    gold_tools) is server-qualified. '/' is not a legal function-name character,
+    so the separator is '__'. search_text still uses the bare tool name (D18).
+    A server id too long for the 64-char budget is shortened via the alias table."""
+    if aliases is None:
+        aliases = dict(load_server_aliases())
+    prefix = aliases.get(server, server)
+    tid = f"{prefix}__{name}"
+    if not ID_RE.match(tid):
+        raise ValueError(
+            f"tool id {tid!r} is not a valid function name (^[a-zA-Z0-9_-]{{1,64}}$); "
+            f"add a shorter alias for server {server!r} in config/datasets.yaml"
+        )
+    return tid
 
 
 @dataclass

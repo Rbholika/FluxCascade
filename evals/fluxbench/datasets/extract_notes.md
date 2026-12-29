@@ -7,18 +7,33 @@ and licenses are in `evals/data/mcp_real/SOURCES.md`.
 
 ## Fidelity (honest caveats — defend these in interview)
 
-| server | tools | schema fidelity | description fidelity |
+**Tool-level descriptions are verbatim for every server.** The current reference
+servers' descriptions (filesystem, git, fetch, memory, time) were re-extracted
+byte-for-byte from source cached under `_source/` (git-ignored) by
+`fluxbench/datasets/_extract.py`, and `test_tool_descriptions_match_source_if_cached`
+re-checks the stored values against that cache.
+
+| server | tools | schema fidelity | tool description |
 |---|---|---|---|
 | github-official | 20 | verbatim from Go source (`mcp.Tool` literals, `InputSchema` jsonschema) | verbatim |
 | grafana | 20 | verbatim from Go source (struct `jsonschema` tags) | verbatim |
-| github-archived | 26 | reconstructed from the zod schemas in `operations/*.ts` (built at runtime via `zodToJsonSchema`) | verbatim (short source strings) |
+| github-archived | 26 | reconstructed from the zod schemas in `operations/*.ts` (built at runtime via `zodToJsonSchema`) | verbatim |
 | postgres, sqlite, slack, brave-search | 1/6/8/2 | verbatim from source | verbatim |
-| filesystem, memory | 18/9 | transcribed from `server.ts`; some outer wrappers summary-derived | **paraphrased** (faithful) |
-| git, time, fetch | 15/3/1 | from Pydantic models / signatures | git/time short-verbatim; fetch paraphrased |
+| filesystem, memory | 18/9 | transcribed from `server.ts` / `index.ts` | **verbatim** (re-extracted, test-checked) |
+| git, time, fetch | 15/3/1 | from Pydantic models / signatures | **verbatim** (re-extracted, test-checked) |
 
-- **Paraphrased descriptions** (filesystem, memory, parts of git/fetch): verbatim quoting was constrained during extraction, so descriptions are faithful paraphrases of the published text. Semantic content is preserved (what retrieval keys on). Schemas are transcribed from source.
+- **inputSchema PARAM descriptions are NOT all byte-exact, by nature of the source.** Some are assembled at runtime: e.g. the filesystem `pathField` helper returns ``z.string().describe(`${what}. ${PATH_RULE}`)``, so a path param's description is a template with no single static string in source. Param descriptions are therefore transcribed, not claimed verbatim. They do **not** feed retrieval (D18 uses param *names*); they affect only the full-schema token counts. A couple of tool descriptions also contain a literal template expression (e.g. filesystem `read_text_file` keeps `${formatSize(MAX_TEXT_READ_BYTES)}`), preserved exactly as written in source.
 - **Runtime-only values dropped, not invented:** `time` timezone params default to the server's local timezone via `tzlocal` at runtime — no literal default is stored. `fetch.timeout_ms` min/max live in `timeout.py` (not read) and are omitted. `github-official` `fields` params come from an unread helper and carry no `type` (any-type).
 - `github-archived` schemas omit the runtime `$schema`/`additionalProperties:false` that `zodToJsonSchema` adds.
+
+## Tool id scheme
+
+Catalog ids (= `tools.name`, = queries' `gold_tools`) are `"<server>__<tool>"`,
+which is a valid OpenAI and Anthropic function name: `^[a-zA-Z0-9_-]{1,64}$`
+(V7 OpenAI max 64; V8 Anthropic max 128; 64 is the safe intersection). `/` is
+not a legal function-name character, hence `__`. `search_text` still uses the
+bare tool name (D18). Longest id is 43 chars, so no server aliases are needed
+(`server_aliases: {}` in `config/datasets.yaml`).
 
 ## Two GitHub servers (intentional confusables)
 

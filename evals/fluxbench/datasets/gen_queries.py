@@ -15,9 +15,9 @@ VERIFY V2 (Gemini REST), confirmed 2026-12-30:
   "generationConfig":{"responseMimeType":"application/json"}}; text at
   candidates[0].content.parts[0].text; usageMetadata.cachedContentTokenCount.
   https://aistudio.google.com/api-reference/generate-content/generate-content
-NOTE: free-tier model ids rotate (docs/08 §8.2); 'gemini-2.0-flash' in config is
-unconfirmed on the current free tier — confirm the live model/limits before the
-real call (STEP-14 / Day-4).
+NOTE: free-tier model ids rotate (docs/08 §8.2). models.list on 2026-12-30 showed
+gemini-2.0-flash retired; config now uses the smallest available Flash-class model
+(gemini-2.5-flash-lite). Confirm free-tier limits before the real call (Day-4).
 
 Run:  python -m fluxbench.datasets.gen_queries --dry-run   # planned request count, no call
       python -m fluxbench.datasets.gen_queries             # calls the LLM (budget-guarded)

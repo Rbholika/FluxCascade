@@ -3,12 +3,12 @@
   "source_url": "https://github.com/modelcontextprotocol/servers/tree/aeb33c4a7f9761f1428760579209344cbb7cb997/src/memory",
   "license": "Apache-2.0",
   "synthetic": false,
-  "note": "Descriptions paraphrased; item schemas from source, outer wrappers partly summary-derived.",
+  "note": "Descriptions paraphrased; item schemas from source, outer wrappers partly summary-derived. Tool descriptions re-extracted verbatim from source (see extract_notes.md).",
   "extracted_tool_count": 9,
   "tools": [
     {
       "name": "create_entities",
-      "description": "Creates new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier entity in the same call, is skipped. Use add_observations for existing entities.",
+      "description": "Create multiple new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier entity in the same call, is skipped and its observations are not added; the result lists the skipped names in `skipped`. Use add_observations to add observations to an existing entity.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -48,7 +48,7 @@
     },
     {
       "name": "create_relations",
-      "description": "Creates relations between existing entities, written in active voice. Relations already in the graph, or repeated in the same call, are skipped.",
+      "description": "Create multiple new relations between entities in the knowledge graph. Relations should be in active voice. A relation already in the graph, or that repeats an earlier relation in the same call, is skipped; the result lists the skipped relations in `skipped`.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -85,7 +85,7 @@
     },
     {
       "name": "add_observations",
-      "description": "Adds observations to existing entities. If any named entity does not exist, the whole call fails and nothing is saved.",
+      "description": "Add new observations to existing entities in the knowledge graph. If any entity named in the call does not exist, the whole call fails and nothing in it is saved, not even the observations for entities that do exist.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -118,7 +118,7 @@
     },
     {
       "name": "delete_entities",
-      "description": "Deletes whole entities along with their relations and observations. Irreversible.",
+      "description": "Delete whole entities from the knowledge graph, together with every relation that points to or from them and all their observations. Use it only to remove an entity entirely; to remove a link between two entities and keep both, use delete_relations, and to remove facts from an entity, use delete_observations. Cannot be undone.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -136,7 +136,7 @@
     },
     {
       "name": "delete_observations",
-      "description": "Deletes specific observations from entities. Each observation must match its exact text.",
+      "description": "Delete specific observations from entities in the knowledge graph",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -169,7 +169,7 @@
     },
     {
       "name": "delete_relations",
-      "description": "Deletes relations matched exactly on from, to and relationType, keeping the entities. Irreversible.",
+      "description": "Delete specific relations (from, to, relationType) from the knowledge graph and keep the entities they connect. Each relation must match an existing one exactly on all three fields; if unsure, call open_nodes (or search_nodes) first to read the stored relationType. Use it to remove a link between two entities; to remove an entity itself, use delete_entities. Cannot be undone.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -206,7 +206,7 @@
     },
     {
       "name": "read_graph",
-      "description": "Reads the graph. With no options it returns everything. entityTypes filters by exact type; observationLimit 0 returns names, types and counts only.",
+      "description": "Read the knowledge graph. Without options it returns every entity, observation and relation, so the result grows with the graph. Pass entityTypes to filter by type, or observationLimit: 0 for a cheap overview (counts instead of observations) to follow with open_nodes. Prefer search_nodes to find entities by keyword and open_nodes to read entities whose names you know.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -229,7 +229,7 @@
     },
     {
       "name": "search_nodes",
-      "description": "Case-insensitive search over entity names, types and observations. Returns matching entities and the relations that touch them.",
+      "description": "Search the knowledge graph for entities whose name, type or observations contain the query (case-insensitive). Use this when you have a keyword, a topic or part of a name but not the exact entity names. Prefer open_nodes when you already know the exact names, and use read_graph only when you need the whole graph. Returns the matching entities and every relation that touches one of them.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -256,7 +256,7 @@
     },
     {
       "name": "open_nodes",
-      "description": "Retrieves entities by exact name, with their relations. Unknown names are skipped.",
+      "description": "Retrieve specific entities by their exact names, with every relation that touches one of them. Use this when you already know the names (from the conversation, or from an earlier search_nodes or read_graph result); it is the cheapest way to read entities you can name. Prefer search_nodes when you only have a keyword or part of a name. Names that do not exist are skipped.",
       "inputSchema": {
         "type": "object",
         "properties": {

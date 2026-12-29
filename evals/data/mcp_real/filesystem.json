@@ -3,7 +3,7 @@
   "source_url": "https://github.com/modelcontextprotocol/servers/tree/aeb33c4a7f9761f1428760579209344cbb7cb997/src/filesystem",
   "license": "Apache-2.0",
   "synthetic": false,
-  "note": "Descriptions are faithful paraphrases (verbatim quoting constrained at extraction); schemas transcribed from server.ts.",
+  "note": "Descriptions are faithful paraphrases (verbatim quoting constrained at extraction); schemas transcribed from server.ts. Tool descriptions re-extracted verbatim from source (see extract_notes.md).",
   "extracted_tool_count": 18,
   "tools": [
     {
@@ -34,7 +34,7 @@
     },
     {
       "name": "read_text_file",
-      "description": "Reads a file's full contents as text, always decoded as UTF-8. Supports head or tail to read only the first or last N lines. A file with a NUL byte near the start is refused as binary unless head or tail is given. Allowed directories only.",
+      "description": "Read the complete contents of a file from the file system as text. Always decodes the file as UTF-8, whatever its extension or actual encoding: bytes that are not valid UTF-8 come back as the replacement character U+FFFD, not as an error. To get the exact bytes of a binary file or a file in another encoding, use read_media_file, which returns them as base64. Use this tool when you need to examine the contents of a single file. Use the 'head' parameter to read only the first N lines of a file, or the 'tail' parameter to read only the last N lines of a file. A file over ${formatSize(MAX_TEXT_READ_BYTES)} is not read whole: use 'head' or 'tail'. Without them, a file with a NUL byte near its start is refused as binary. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -60,7 +60,7 @@
     },
     {
       "name": "read_media_file",
-      "description": "Reads a file and returns its bytes base64-encoded with a MIME type chosen from the file extension only. Image and audio extensions return image or audio content; other files return an embedded resource. Use read_text_file for UTF-8 text. Allowed directories only.",
+      "description": "Read a file and return its bytes as a base64-encoded content block with a MIME type. The type comes from the file extension alone; the contents are not inspected. Files with a common image or audio extension are returned as image/audio content. Any other file is returned as an embedded resource, as application/octet-stream when its extension is missing or not recognized. To read a UTF-8 text file as text, use read_text_file. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -76,7 +76,7 @@
     },
     {
       "name": "read_multiple_files",
-      "description": "Reads several files in one call and returns each with its path as a header. Failed reads are reported per file and do not stop the others. Allowed directories only.",
+      "description": "Read the contents of multiple files simultaneously. This is more efficient than reading files one by one when you need to analyze or compare multiple files. Each file's content is returned with its path as a reference. Failed reads for individual files won't stop the entire operation. One call returns at most ${formatSize(MAX_TEXT_READ_BYTES)} of files: a file that does not fit is reported as an error, as is a binary file. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -96,7 +96,7 @@
     },
     {
       "name": "write_file",
-      "description": "Creates a new file or fully overwrites an existing one with the given text, without warning. Allowed directories only.",
+      "description": "Create a new file or completely overwrite an existing file with new content. Use with caution as it will overwrite existing files without warning. Handles text content with proper encoding. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -117,7 +117,7 @@
     },
     {
       "name": "append_file",
-      "description": "Appends text to the end of a file, creating it if missing. Existing content is never changed. The text is appended exactly as given, with no newline added. Allowed directories only.",
+      "description": "Append text to the end of a file, creating the file if it does not exist. The existing content is never changed or replaced. The text is appended exactly as given, with no newline added before or after it, so end it with a newline if the next append should start on a new line. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -138,7 +138,7 @@
     },
     {
       "name": "edit_file",
-      "description": "Makes line-based text edits. Edits apply in order, each replacing the first match of oldText with newText. If any edit has no match, nothing is written. Returns a git-style diff. Allowed directories only.",
+      "description": "Make line-based edits to a text file. Edits apply in order, each to the result of the ones before it, and each replaces the first match of its oldText with newText. oldText must match the file's text exactly, except that line endings (LF or CRLF) never matter and, when there is no exact match, a run of whole lines matches if each line is equal once leading and trailing whitespace is ignored (newText then takes the file's indentation). Whitespace inside a line must match. If any edit has no match, nothing is written and the error shows the closest lines of the file, numbered, to copy oldText from. The file must be valid UTF-8 text: any other is refused and left unchanged. Returns a git-style diff showing the changes made. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -181,7 +181,7 @@
     },
     {
       "name": "create_directory",
-      "description": "Creates a directory, including missing parents. An existing directory is left alone and the call succeeds. Allowed directories only.",
+      "description": "Create a new directory or ensure a directory exists. Can create multiple nested directories in one operation. If the directory already exists, this operation will succeed silently. Perfect for setting up directory structures for projects or ensuring required paths exist. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -197,7 +197,7 @@
     },
     {
       "name": "list_directory",
-      "description": "Lists the entries directly inside a directory, one line each, marked [FILE] or [DIR]. Allowed directories only.",
+      "description": "List the files and directories directly inside a path, each marked [FILE] or [DIR]. Use it to see what a directory contains; when you also need each entry's size or want entries sorted by size, use list_directory_with_sizes instead, and for a recursive view use directory_tree. Returns one line per entry. A symlink is marked [DIR] when it leads to a directory within the allowed directories, [FILE] otherwise. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -213,7 +213,7 @@
     },
     {
       "name": "list_directory_with_sizes",
-      "description": "Lists the entries directly inside a directory with each file's size, marked [FILE] or [DIR], sorted by name or by size (largest first). Ends with totals. Allowed directories only.",
+      "description": "List the files and directories directly inside a path with each file's size, marked [FILE] or [DIR], sorted by name or by size, largest first (sortBy). Use it when sizes matter, such as finding the largest files; for names only, use list_directory, which returns less text. Returns one line per entry, followed by the totals. A symlink is marked [DIR] when it leads to a directory within the allowed directories, [FILE] otherwise. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -238,7 +238,7 @@
     },
     {
       "name": "directory_tree",
-      "description": "Returns a recursive tree of files and directories as JSON, each entry with name, type and, for directories, a children array. Depth can be limited. Allowed directories only.",
+      "description": "Get a recursive tree view of files and directories as a JSON structure. Each entry includes 'name', 'type' (file/directory), and 'children' for directories. Files have no children array, while directories always have a children array (which may be empty), except at the last level when 'depth' limits the tree: those directories are not read and have no children array. The output is compact JSON, without indentation or line breaks. The output is formatted with 2-space indentation for readability. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -266,7 +266,7 @@
     },
     {
       "name": "move_file",
-      "description": "Moves or renames a file or directory, including across directories. Fails if the destination exists. Refuses a symbolic-link source. Both paths must be in allowed directories.",
+      "description": "Move or rename files and directories. Can move files between directories and rename them in a single operation. If the destination exists, the operation will fail. Works across different directories and can be used for simple renaming within the same directory. A source that is itself a symbolic link is refused. Both source and destination must be within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -287,7 +287,7 @@
     },
     {
       "name": "copy_file",
-      "description": "Copies one regular file and keeps its permissions and modification time. Directories are not copied. Never overwrites an existing destination.",
+      "description": "Copy a file to a new location, without reading its content into the conversation. Copies one regular file, keeping its permissions and modification time; directories are not copied. If the destination exists, the operation will fail: it never overwrites. Both source and destination must be within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -308,7 +308,7 @@
     },
     {
       "name": "delete_file",
-      "description": "Permanently deletes one file, with no trash or undo. Asks the user to confirm first. Refuses directories and symbolic links.",
+      "description": "Permanently delete one file; there is no trash and no undo. The user is asked to confirm first, and anything but a confirmation deletes nothing. If the client cannot ask the user, the delete is refused unless the server was started to allow it. Refuses a directory (use delete_directory) and a symbolic link, whose target is never deleted. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -324,7 +324,7 @@
     },
     {
       "name": "delete_directory",
-      "description": "Permanently deletes one empty directory. Refuses any directory with contents, including hidden files. Asks the user to confirm first. Refuses allowed root directories and symbolic links.",
+      "description": "Permanently delete one empty directory. A directory that holds anything, hidden files included, is refused: there is no recursive delete. The user is asked to confirm first, and anything but a confirmation deletes nothing. If the client cannot ask the user, the delete is refused unless the server was started to allow it. An allowed directory itself and a symbolic link are refused. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -340,7 +340,7 @@
     },
     {
       "name": "search_files",
-      "description": "Finds files and directories by name only, never by content. Matches a case-sensitive glob against paths relative to path. Allowed directories only.",
+      "description": "Find files and directories by NAME, not by content: this tool never reads or searches inside files. It walks the tree under 'path' and matches a glob pattern against each entry's path relative to 'path' (case-sensitive). Use '*.ext' to match entries directly under 'path', and '**/*.ext' or '**/name' to match at any depth. Returns full paths to all matching items. Great for finding files when you don't know their exact location. Only searches within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -369,7 +369,7 @@
     },
     {
       "name": "get_file_info",
-      "description": "Retrieves detailed metadata about a file or directory, including size, times, permissions, type and hard-link count.",
+      "description": "Retrieve detailed metadata about a file or directory. Returns comprehensive information including size, creation time, last modified time, permissions, type and hard-link count. This tool is perfect for understanding file characteristics without reading the actual content. Only works within allowed directories.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -385,7 +385,7 @@
     },
     {
       "name": "list_allowed_directories",
-      "description": "Lists the directories the server can access, plus a section for read-only directories when any are configured.",
+      "description": "Returns the list of directories that this server is allowed to access. Subdirectories within these allowed directories are also accessible. Use this to understand which directories and their nested paths are available before trying to access files.",
       "inputSchema": {
         "type": "object",
         "properties": {},

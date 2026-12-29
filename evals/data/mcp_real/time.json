@@ -3,7 +3,7 @@
   "source_url": "https://github.com/modelcontextprotocol/servers/tree/aeb33c4a7f9761f1428760579209344cbb7cb997/src/time",
   "license": "Apache-2.0",
   "synthetic": false,
-  "note": "timezone params default to the server's local timezone at runtime (tzlocal); no literal default stored.",
+  "note": "timezone params default to the server's local timezone at runtime (tzlocal); no literal default stored. Tool descriptions re-extracted verbatim from source (see extract_notes.md).",
   "extracted_tool_count": 3,
   "tools": [
     {

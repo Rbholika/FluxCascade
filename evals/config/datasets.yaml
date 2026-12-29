@@ -2,6 +2,12 @@
 # here so a result row's config_hash captures them.
 seed: 42
 
+# Canonical tool id is "<server>__<tool>" (valid OpenAI/Anthropic function name,
+# ^[a-zA-Z0-9_-]{1,64}$). If a server id makes an id exceed 64 chars, map it to a
+# shorter prefix here (and record it in SOURCES.md). Empty = no aliasing needed
+# (longest current id is well under 64).
+server_aliases: {}
+
 catalog:
   # Keep synthetic tools at most this fraction of the whole catalog, so recall
   # numbers are not dominated by easy synthetic rows. Distractor count is derived:
@@ -18,4 +24,7 @@ queries:
   # Request budget guard: gen_queries aborts if planned calls exceed this.
   # Overridable by env FLUX_BENCH_MAX_REAL_REQUESTS.
   max_real_requests: 30
-  model: "gemini-2.0-flash"  # eval model (free tier); VERIFY V2 before calling
+  # Smallest Flash-class model available on this key per models.list (2026-12-30);
+  # gemini-2.0-flash is retired. Alternatives: gemini-3.1-flash-lite,
+  # gemini-flash-lite-latest. Confirm free-tier limits before the real run.
+  model: "gemini-2.5-flash-lite"

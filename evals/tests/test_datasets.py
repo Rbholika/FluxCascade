@@ -68,8 +68,8 @@ def test_admin_sees_everything():
 
 def test_queryrow_accepts_valid():
     row = QueryRow(id="q0001", query="list open issues in the repo",
-                   gold_tools=["github-archived/list_issues"], type="keyword")
-    assert row.gold_tools == ["github-archived/list_issues"]
+                   gold_tools=["github-archived__list_issues"], type="keyword")
+    assert row.gold_tools == ["github-archived__list_issues"]
     assert row.synthetic is True and row.human_checked is False
 
 
@@ -107,3 +107,25 @@ def test_real_catalog_v10_shape():
         assert t.search_text().strip()
         assert t.id not in ids, f"duplicate id {t.id}"
         ids.add(t.id)
+
+
+def test_ids_are_valid_function_names():
+    # Every catalog id must be a legal OpenAI/Anthropic function name (V7/V8).
+    reals = catalog.load_real_tools()
+    dist = json.loads((catalog.DATA_DIR / "distractors" / "distractors.json").read_text(encoding="utf-8"))
+    for tid in [t.id for t in reals] + [t["qualified_name"] for t in dist["tools"]]:
+        assert catalog.ID_RE.match(tid), tid
+        assert "__" in tid and "/" not in tid
+
+
+def test_tool_descriptions_match_source_if_cached():
+    # Re-check stored tool descriptions against the git-ignored _source cache.
+    from fluxbench.datasets import _extract
+    extracted = _extract.extract_tool_descriptions()
+    if not extracted:
+        pytest.skip("_source/ cache absent (git-ignored); descriptions were fixed at build time")
+    for server, descs in extracted.items():
+        doc = json.loads((catalog.MCP_REAL_DIR / f"{server}.json").read_text(encoding="utf-8"))
+        stored = {t["name"]: t["description"] for t in doc["tools"]}
+        for name, desc in descs.items():
+            assert stored.get(name) == desc, f"{server}/{name} description drifted from source"

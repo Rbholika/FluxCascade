@@ -23,3 +23,6 @@ evals/results/*.csv
 Thumbs.db
 .vscode/*
 !.vscode/extensions.json
+
+# Cached upstream source for verbatim description extraction (STEP-06)
+evals/data/mcp_real/_source/

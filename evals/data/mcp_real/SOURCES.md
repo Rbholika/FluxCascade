@@ -7,6 +7,20 @@ No server is run; we read published source / tool listings only (D7, D16).
 MCP tool shape confirmed against V10 (https://modelcontextprotocol.io/specification):
 each tool is `{ name, description, inputSchema }` where `inputSchema` is a JSON Schema object.
 
+**Tool id scheme:** the globally-unique catalog id (and `tools.name`, and queries'
+`gold_tools`) is `"<server>__<tool>"`. It must match `^[a-zA-Z0-9_-]{1,64}$`, which
+is a valid function name on both OpenAI (max 64 — V7, https://developers.openai.com/api/reference/resources/chat)
+and Anthropic (max 128 — V8, https://platform.claude.com/docs/en/api/messages); 64
+is the safe intersection. `/` is not legal in a function name, so the separator is `__`.
+`search_text` still uses the bare tool name (D18). The longest id is 43 chars, so the
+alias table (`server_aliases` in `config/datasets.yaml`) is empty — no shortening needed.
+
+**Descriptions:** all tool-level descriptions are verbatim from source (the current
+reference servers were re-extracted byte-for-byte from the `_source/` cache by
+`fluxbench/datasets/_extract.py` and are re-checked by a test). inputSchema param
+descriptions are transcribed, not all byte-exact, because some are assembled at
+runtime in source — see `fluxbench/datasets/extract_notes.md`.
+
 ## Servers
 
 | server id | repo | commit | license | published tools | extracted | domain |
