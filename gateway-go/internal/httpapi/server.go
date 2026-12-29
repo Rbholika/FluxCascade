@@ -1,0 +1,109 @@
+// Package httpapi is the gateway's HTTP surface: a validated middleware chain
+// (request ID, access log, panic recovery, body-size limit, API-key auth) in
+// front of a net/http ServeMux using Go 1.22 method-based routing. It depends
+// on config and nothing else in the gateway; nothing imports httpapi (the
+// dependency rule in docs/03-LLD.md §3.1).
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
+)
+
+// ctxKey is unexported so only this package can set these request-scoped
+// values; callers read them through the exported accessors below.
+type ctxKey int
+
+const (
+	ctxRequestID ctxKey = iota
+	ctxRoleMask
+)
+
+// RequestIDFrom returns the request ID attached by the requestID middleware.
+func RequestIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(ctxRequestID).(string)
+	return id
+}
+
+// RoleMaskFrom returns the authenticated caller's role mask. ok is false on
+// public (unauthenticated) routes. The mask comes only from server config
+// keyed by API key (D25) — never from a client header.
+func RoleMaskFrom(ctx context.Context) (mask uint64, ok bool) {
+	mask, ok = ctx.Value(ctxRoleMask).(uint64)
+	return
+}
+
+// Server owns the HTTP server and its dependencies.
+type Server struct {
+	cfg     *config.Config
+	log     *slog.Logger
+	mux     *http.ServeMux
+	ready   []ReadyCheck
+	httpSrv *http.Server
+}
+
+// New wires the mux, middleware chain and http.Server. It does not listen.
+func New(cfg *config.Config, log *slog.Logger) *Server {
+	s := &Server{cfg: cfg, log: log, mux: http.NewServeMux()}
+	s.routes()
+	s.httpSrv = &http.Server{
+		Addr:    cfg.ListenAddr,
+		Handler: s.chain(s.mux),
+		// Guard against slow-header (slowloris) clients (T5). We deliberately
+		// leave Read/WriteTimeout unset because responses stream (SSE); per-
+		// request timeouts arrive with the router in a later step.
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return s
+}
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
+}
+
+// chain applies middleware outermost-first. Execution order per request:
+// requestID → accessLog → recover → bodyLimit → auth → mux. requestID is
+// outermost so every inner layer (and the access log, even on a 401/413) can
+// see the ID; auth is innermost so only authenticated requests reach the mux.
+func (s *Server) chain(h http.Handler) http.Handler {
+	return s.requestID(s.accessLog(s.recoverer(s.bodyLimit(s.auth(h)))))
+}
+
+// Handler exposes the fully wrapped handler (used by tests).
+func (s *Server) Handler() http.Handler { return s.httpSrv.Handler }
+
+// Start listens and serves until Shutdown; returns http.ErrServerClosed on a
+// clean stop.
+func (s *Server) Start() error { return s.httpSrv.ListenAndServe() }
+
+// Shutdown gracefully drains in-flight requests, bounded by ctx.
+func (s *Server) Shutdown(ctx context.Context) error { return s.httpSrv.Shutdown(ctx) }
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+type errorEnvelope struct {
+	Error errorDetail `json:"error"`
+}
+
+type errorDetail struct {
+	Message  string `json:"message"`
+	Type     string `json:"type"`
+	FluxCode string `json:"flux_code"`
+}
+
+// writeError emits a generic JSON error carrying a flux_code (docs/05 §Errors).
+// Per the spec the body will eventually follow the client's wire format
+// (OpenAI vs Anthropic); that shaping arrives with the transpilers (STEP-12).
+func (s *Server) writeError(w http.ResponseWriter, status int, fluxCode, msg string) {
+	writeJSON(w, status, errorEnvelope{Error: errorDetail{Message: msg, Type: "flux_error", FluxCode: fluxCode}})
+}

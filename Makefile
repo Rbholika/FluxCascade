@@ -92,8 +92,8 @@ migrate: ## apply sql/ migrations (STEP-05)
 seed: ## load tools + embeddings (STEP-07)
 	@echo "not yet: defined in STEP-07"
 
-run-gw: ## run gateway natively (STEP-02)
-	@echo "not yet: defined in STEP-02"
+run-gw: ## Run the gateway natively (STEP-02)
+	cd gateway-go && go run ./cmd/gateway
 
 run-mock: ## run mock upstreams (STEP-03)
 	@echo "not yet: defined in STEP-03"
