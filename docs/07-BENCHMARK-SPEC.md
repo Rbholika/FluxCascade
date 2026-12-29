@@ -1,0 +1,77 @@
+# 07 · flux-bench specification
+
+flux-bench produces **every** number FluxCascade claims. Nothing in README or resume comes from anywhere else (D8).
+
+## 7.1 Metrics
+| ID | Metric | Definition | Ground truth | Upstream | Fills |
+|---|---|---|---|---|---|
+| M1 | Retrieval recall@5 (+ MRR) | share of queries whose gold tool(s) appear in top-5; four modes: `fts`, `bm25`, `vector`, `hybrid` | `queries.jsonl` gold_tools | none (local) | Table A |
+| M2 | Tool-selection F1 | precision/recall of the tool calls the model makes vs gold calls, `full_catalog` vs Tool-RAG (`per_task`) | task scripts' expected calls | Gemini or Groq free tier (small N) | Table A |
+| M3 | Input tokens per task | sum of provider-reported input tokens over all turns; secondary: prefix-hash change rate (share of turns whose prefix changed) | usage fields | mock (mock tokens) + real subset | Table B |
+| M4 | Cost per task (list-price equivalent) | Σ tokens × published paid price per model, **labeled list-price equivalent, $0 actually spent** | usage fields + price table in config with source URL and date | same as M3 | Table B |
+| M5 | Latency P50/P95 | (a) retrieval end-to-end incl. embedding, with components; (b) gateway overhead (gateway total minus upstream time); (c) end-to-end turn | timers + spans | mock for (a)(b), real for (c) | Table C |
+| M6 | Task completion under chaos | share of tasks reaching their final-state assertion under each chaos profile, with vs without the router (breaker + failover) | task assertions | mock chaos + one small real Groq run | Table D |
+| M7 | Failover tax | on the first turn after failover vs the same turn without failover: Δ input tokens, Δ latency, Δ list-price cost, dropped-block count | paired runs | mock + one real pair (Groq → Ollama) | Table D |
+| M8 | Offloading effect | bytes and tokens removed by refs; deref hops per task; completion with vs without offloading | usage + span attrs | mock + real subset | Table B |
+| M9 | Cascade (stretch) | share routed cheap; wasted draft tokens; latency vs always-frontier; quality held (task assertions) | assertions | mock + small real | Table E |
+| M10 | Unauthorized-tool visibility | count of tools returned or sent upstream that the caller's role can't see. **Must be 0** | role masks | none | Table A + CI test |
+
+Report N, mean and (for rates) a 95% Wilson interval; for latency, percentiles over at least 200 samples where possible (mock), and state N when smaller.
+
+## 7.2 Datasets
+| Dataset | Source | Size target (config) | Label |
+|---|---|---|---|
+| Real MCP tools | public MCP servers' tool definitions (see STEP-06 for the list and how to extract) | all tools from ~8-12 servers | `synthetic: false`, source_url, license |
+| Distractors | template generator, near-duplicates of real tools (similar names/verbs/params), seeded | enough to reach a catalog of a few hundred tools | `synthetic: true` |
+| Query set | Gemini free tier generation in small batches → gold tools; 30 hand-checked by Richa | ~150 | `synthetic: true`, `human_checked` |
+| Agent tasks | hand-written DevIntel-style scenarios (log triage, PR lookup, incident notes), scripted mock MCP tool outputs incl. large outputs | 20-40 tasks, 3-8 turns each | `synthetic: true` |
+
+## 7.3 Scenarios
+| Scenario | Strategy | Chaos | Upstream | Metrics |
+|---|---|---|---|---|
+| `retrieval-ablation` | n/a | none | none | M1, M5a, M10 |
+| `select-full-vs-rag` | full_catalog vs per_task | none | real (Gemini/Groq) | M2, M3, M4 |
+| `strategy-sweep` | full_catalog, per_turn, per_task, core_plus_search | none | mock + real subset | M3, M4, M8 |
+| `cache-threshold` | per_task at tool-set sizes below/above the provider minimum | none | mock + real subset | M3 prefix stability |
+| `chaos-429-storm` | per_task | p429 high on primary | mock | M6 |
+| `chaos-ttft-spike` | per_task | primary TTFT > SLA for a window | mock | M6, M7 |
+| `chaos-midstream` | per_task | cuts after first byte | mock | M6 (shows no-failover rule) |
+| `real-free-tier` | per_task | real Groq 429s | Groq → Ollama | M6, M7 |
+| `offload-on-off` | per_task | none | mock + real subset | M8 |
+| `cascade` (stretch) | per_task | none | mock + small real | M9 |
+| `all-mock` | every mock scenario above | — | mock | CI smoke |
+
+## 7.4 Result row schema (`evals/results/*.jsonl`)
+```json
+{ "ts": "ISO-8601", "git_sha": "abc1234", "scenario": "chaos-ttft-spike",
+  "config_hash": "sha256-12", "seed": 42, "upstream": "mock|groq|gemini|ollama",
+  "synthetic": true, "item_id": "task_017", "strategy": "per_task",
+  "turns": 5, "input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0,
+  "list_price_usd": 0.0, "latency_ms": {"p_turn": [], "retrieval": {"embed": 0, "sql": 0, "total": 0}},
+  "failover": {"happened": false, "from": null, "to": null, "tax": {"tokens": 0, "ms": 0, "usd": 0, "dropped_blocks": 0}},
+  "tools_sent": 0, "prefix_changes": 0, "offloaded_bytes": 0, "deref_hops": 0,
+  "success": true, "assertion_failures": [], "unauthorized_visible": 0,
+  "errors": [] }
+```
+Values above are placeholders showing types, not results.
+
+## 7.5 Request budget for real runs (free tiers)
+- Before any real run, `flux-bench` computes the planned request count (items × turns × conditions) and **aborts if it exceeds `FLUX_BENCH_MAX_REAL_REQUESTS`** or the per-provider daily caps you copy from each console into config.
+- Spread real runs over two days if needed. Failed requests count toward provider limits.
+- Respect `Retry-After`; never retry policy errors (401/403).
+
+## 7.6 Reproducibility
+Fixed seeds; config hash in every row; result file name `<date>_<scenario>_<sha>.jsonl`; raw rows kept and only summarized by `evals/analyze.py`, which emits the README tables in Markdown with N and labels.
+
+## 7.7 README tables (templates; all TBD until measured)
+**Table A — Retrieval & selection** (on a synthetic N-query / N-task benchmark)
+| Mode / condition | recall@5 | MRR | F1 | unauthorized visible |
+|---|---|---|---|---|
+| fts (ts_rank_cd) | TBD | TBD | – | TBD |
+| bm25 | TBD | TBD | – | TBD |
+| vector | TBD | TBD | – | TBD |
+| hybrid RRF | TBD | TBD | – | TBD |
+| full catalog prompt | – | – | TBD | – |
+| Tool-RAG per task | – | – | TBD | TBD |
+
+**Table B — Tokens & cost per task** · **Table C — Latency** · **Table D — Resilience & failover tax** · **Table E — Cascade (stretch)**: same pattern, every cell TBD, labeled mock/real and N.

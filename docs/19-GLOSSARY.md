@@ -1,0 +1,18 @@
+# 19 · Glossary
+- **MCP:** Model Context Protocol; servers expose tools (name, description, JSON-Schema input) to agents.
+- **Tool virtualization:** showing the model only the tools relevant to the task, chosen by retrieval.
+- **Tool-RAG:** retrieval-augmented generation where the retrieved documents are tool schemas.
+- **BM25:** lexical ranking with IDF and document-length normalization.
+- **`ts_rank_cd`:** Postgres full-text cover-density ranking; not BM25.
+- **RRF:** reciprocal rank fusion, score = Σ 1/(k + rank).
+- **RBAC bitmask:** each tool has a 64-bit mask; bit i set means role i may see it.
+- **Stable prefix:** the byte-identical start of a prompt (tools + system) that provider caches can reuse.
+- **Pointer offloading:** replacing a big tool output with `ref://id` + projection, stored in Redis.
+- **Projection:** a short preview of offloaded content (size, type, keys, first chars).
+- **TTFT:** time to first token.
+- **Circuit breaker:** closed / open / half-open state machine that stops calling a failing provider.
+- **Failover tax:** the extra tokens, latency and cost of the first turn after switching providers.
+- **Canonical model:** the provider-neutral request/message/event types inside the gateway.
+- **Transpiler:** converts between canonical and a provider wire format.
+- **Speculative cascade:** run a cheap draft and a scorer concurrently; keep the draft or cancel it for a frontier model.
+- **List-price equivalent:** cost computed from tokens × published paid prices, although $0 was spent.

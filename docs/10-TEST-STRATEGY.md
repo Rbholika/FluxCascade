@@ -1,0 +1,26 @@
+# 10 · Test strategy
+
+| Layer | What | Tooling | Gate |
+|---|---|---|---|
+| Unit (Go) | breaker transitions with a fake clock; router failover paths; compiler determinism; offload projection; deref hop cap; redact cross-chunk | `go test -race`, table-driven | `make test` |
+| Golden (Go) | transpiler round trips OpenAI ↔ canonical ↔ Anthropic; SSE encode/decode | `testdata/*.json`, `-update` flag | `make test` |
+| Unit (Py) | RRF fusion math; mode switching; timings present; input validation | pytest | `make test` |
+| Property | **RBAC: for every role bit and every seeded tool, retrieval never returns a tool outside the mask; gateway never sends one upstream** | pytest + Go test | `make test` (M10 must be 0) |
+| Contract | gateway ↔ mock upstreams in both formats; gateway ↔ retrieval-py schema | Go integration tests with `-tags=integration` | `make test-int` (needs `make up`) |
+| Chaos | 429 storm, TTFT spike, mid-stream cut with fixed seeds; asserts failover happens only before first byte | flux-bench `all-mock` | `make bench SCENARIO=all-mock` |
+| Real smoke | one request per real provider, opt-in | `make smoke-real` | manual, budget-guarded |
+| Load (light) | a few hundred mock requests for P50/P95, concurrency 8 | flux-bench | manual |
+
+Rules: no network in unit tests; time is injected; seeds fixed; a failing RBAC property test blocks everything else.
+
+## Must-have test cases (checklist)
+- [ ] Breaker: closed→open after N failures; open rejects; half-open allows exactly one probe; probe success closes; `Retry-After` extends cooldown
+- [ ] Router: TTFT timeout → next provider; 429 before first byte → next; error after first byte → client error, no switch; all fail → 503 with attempts
+- [ ] Router: cancelled upstream context actually stops the mock stream (goroutine leak check)
+- [ ] Compiler: same input → byte-identical prefix; tool order independent of input order; volatile fields never in the prefix
+- [ ] Offload: below threshold untouched; above → ref + projection; same content → same ref; cross-session deref → not found
+- [ ] Deref: 0, 1, 2 hops; limit reached → note; mixed deref + client calls
+- [ ] Transpiler: system, multi-tool-call turn, tool result with error, consecutive same-role merge, unsupported block → 400, thinking block dropped + counted
+- [ ] Auth: unknown key 401; role from config only; header spoofing ignored
+- [ ] Degradation: Redis down → per_turn fallback + no offloading, flagged; retrieval-py down at task start → 503
+- [ ] Retrieval: each mode returns ≤ k; deterministic tie-break; timings present; role_mask 0 → 400

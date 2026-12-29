@@ -1,0 +1,25 @@
+.env
+.env.*
+!.env.example
+# Go
+gateway-go/bin/
+*.test
+*.out
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ruff_cache/
+.pytest_cache/
+# Bench output (keep folder)
+evals/results/*.jsonl
+evals/results/*.csv
+!evals/results/.gitkeep
+# Model caches
+.fastembed_cache/
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
