@@ -25,7 +25,7 @@ VENV_PY := $(VENV_BIN)/python
 
 .DEFAULT_GOAL := help
 
-.PHONY: help preflight venv up up-obs down migrate seed \
+.PHONY: help preflight venv up up-obs down ps psql redis-cli migrate seed \
         run-gw run-ret run-mock test test-int bench smoke-real lint fmt
 
 help: ## List available targets
@@ -61,8 +61,30 @@ test: ## Go tests + pytest; green even with zero tests collected
 
 # --- Targets wired in later steps (stubs keep the interface stable) ---------
 
-up up-obs down: ## compose infra (STEP-01)
-	@echo "not yet: defined in STEP-01"
+# --- Infra (Docker Compose, infra only — D21) ------------------------------
+# --wait blocks until healthchecked services report healthy.
+
+up: ## Start core infra (postgres + redis) and wait for healthy
+	docker compose --profile core up -d --wait
+
+up-obs: ## Start core infra + Jaeger (traces)
+	docker compose --profile core --profile obs up -d --wait
+
+down: ## Stop all infra (core + obs)
+	docker compose --profile core --profile obs down
+
+ps: ## Show compose services and live resource usage
+	docker compose ps
+	docker stats --no-stream
+
+# Convenience shells. Pass extra args via ARGS, e.g.
+#   make psql ARGS='-c "select extname from pg_extension"'
+#   make redis-cli ARGS='config get maxmemory'
+psql: ## Open psql in the postgres container (ARGS=...)
+	docker compose exec postgres psql -U flux -d flux $(ARGS)
+
+redis-cli: ## Run redis-cli in the redis container (ARGS=...)
+	docker compose exec redis redis-cli $(ARGS)
 
 migrate: ## apply sql/ migrations (STEP-05)
 	@echo "not yet: defined in STEP-05"

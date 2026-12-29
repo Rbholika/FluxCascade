@@ -1,0 +1,37 @@
+# Progress
+
+Source of truth for where we are. One row per step.
+
+| Step | Status | Commit | Report | Notes |
+|---|---|---|---|---|
+| STEP-00 | done | 6ff29ab | progress/STEP-00.md | scaffold, Makefile, CI, preflight |
+| STEP-01 | done | 4eab7de | progress/STEP-01.md | compose core/obs, ParadeDB+Redis+Jaeger |
+| STEP-02 | todo | | | |
+| STEP-03 | todo | | | |
+| STEP-04 | todo | | | day-1 checkpoint after this |
+| STEP-05 | todo | | | |
+| STEP-06 | todo | | | HUMAN CHECKPOINT (MCP list + label 30) |
+| STEP-07 | todo | | | |
+| STEP-08 | todo | | | day-2 checkpoint after this |
+| STEP-09 | todo | | | |
+| STEP-10 | todo | | | |
+| STEP-11 | todo | | | day-3 checkpoint after this |
+| STEP-12 | todo | | | |
+| STEP-13 | todo | | | |
+| STEP-14 | todo | | | HUMAN CHECKPOINT (limits, Ollama) + day-4 |
+| STEP-15 | todo | | | |
+| STEP-16 | todo | | | |
+| STEP-17 | todo | | | day-5 checkpoint; bench must run by now |
+| STEP-18 | todo | | | stretch, only after "do stretch" |
+| STEP-19 | todo | | | stretch; Jev checkpoint |
+| STEP-20 | todo | | | stretch |
+| STEP-21 | todo | | | |
+| STEP-22 | todo | | | day-7 final |
+
+## Open questions for Richa
+- None open.
+
+## Decisions applied this run
+- D9 → Accepted: ParadeDB `paradedb/paradedb:0.28.4-pg18`, verified ships pg_search 0.28.4 + pgvector 0.8.7.
+- D21, D22 → already Accepted; applied in compose (infra-only profiles, mem limits; Redis LRU working set).
+- D24 → confirmed Accepted by Richa (applies from STEP-09; not yet implemented).
