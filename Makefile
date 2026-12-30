@@ -101,8 +101,8 @@ run-mock: ## Run the mock upstreams natively (:8081 OpenAI, :8082 Anthropic)
 run-ret: ## run retrieval service natively (STEP-07)
 	$(VENV_PY) -m uvicorn retrieval.app:app --host 127.0.0.1 --port 8090
 
-test-int: ## integration tests (STEP-13)
-	@echo "not yet: defined in STEP-13"
+test-int: ## integration tests needing live infra (make up): Redis store, etc.
+	cd gateway-go && go test $(GORACE) -tags=integration ./...
 
 smoke-real: ## budget-guarded real-provider smoke (STEP-14)
 	@echo "not yet: defined in STEP-14"

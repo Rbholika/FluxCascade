@@ -12,13 +12,16 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/httpapi"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider/openaicompat"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/session"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/toolsel"
 )
 
 // version is overridden at build time via -ldflags "-X main.version=...".
@@ -50,7 +53,32 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := httpapi.New(cfg, log, rtr)
+	// Tool selection + working set (STEP-09). rootCtx bounds the catalog
+	// refresher's lifetime; it is cancelled on shutdown.
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+
+	otelClient := &http.Client{Transport: otelTransport()}
+	retriever := toolsel.NewHTTPRetriever(cfg.RetrievalURL, otelClient, cfg.RetrieveTimeout)
+	catalog := toolsel.NewHTTPCatalog(cfg.RetrievalURL, &http.Client{Transport: otelTransport(), Timeout: 10 * time.Second}, log)
+	// Load the catalog once so full_catalog / core_plus_search work immediately;
+	// a failure is non-fatal (those two strategies serve empty until a refresh
+	// succeeds; per_turn / per_task don't need the catalog to retrieve).
+	if err := catalog.Refresh(rootCtx); err != nil {
+		log.Warn("initial catalog load failed; retrying on the refresh timer", "err", err.Error())
+	}
+	catalog.StartRefresher(rootCtx, cfg.CatalogRefresh)
+
+	store := session.NewRedisStore(cfg.RedisAddr, cfg.TaskTTL)
+	defer store.Close()
+	selector := toolsel.NewSelector(toolsel.Config{
+		DefaultStrategy: cfg.DefaultStrategy, AllowOverrides: cfg.AllowOverrides,
+		K: cfg.RetrieveK, Mode: cfg.RetrieveMode,
+	}, catalog, retriever, store, log)
+
+	srv := httpapi.New(cfg, log, rtr, selector)
+	srv.AddReadyCheck(httpapi.ReadyCheck{Name: "redis", Check: store.Ping})
+	srv.AddReadyCheck(httpapi.ReadyCheck{Name: "retrieval", Check: retrievalHealth(otelClient, cfg.RetrievalURL)})
 	log.Info("starting fluxcascade gateway",
 		"version", version,
 		"addr", cfg.ListenAddr,
@@ -115,4 +143,23 @@ func buildRouter(cfg *config.Config) (*router.Router, error) {
 // as child spans and carry the W3C traceparent header.
 func otelTransport() http.RoundTripper {
 	return telemetry.NewTransport(http.DefaultTransport)
+}
+
+// retrievalHealth returns a /readyz probe that GETs retrieval-py's /healthz.
+func retrievalHealth(client *http.Client, baseURL string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/healthz", nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("retrieval healthz status %d", resp.StatusCode)
+		}
+		return nil
+	}
 }

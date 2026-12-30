@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from .db import connect
 from .embed import Embedder, get_embedder
-from .retrieve import Bm25Unavailable, Mode, retrieve
+from .retrieve import Bm25Unavailable, Mode, list_catalog, retrieve
 from .settings import get_settings
 
 log = logging.getLogger("retrieval")
@@ -131,3 +131,30 @@ def retrieve_endpoint(req: RetrieveRequest) -> RetrieveResponse:
         timings_ms={"embed": round(embed_s * 1000, 3), "sql": round(sql_s * 1000, 3),
                     "total": round(total_s * 1000, 3)},
     )
+
+
+class CatalogTool(BaseModel):
+    name: str
+    role_mask: int
+    is_core: bool
+    description: str
+    input_schema: dict
+
+
+class CatalogResponse(BaseModel):
+    tools: list[CatalogTool]
+
+
+@app.get("/v1/catalog", response_model=CatalogResponse)
+def catalog_endpoint() -> CatalogResponse:
+    """Full tool catalog WITH role_mask (docs/03 §3.7, STEP-09). The gateway loads
+    this once at startup and on a refresh timer so it can build full_catalog, the
+    core set and the in-gateway role re-check without a Postgres driver of its own
+    (keeps all SQL in retrieval-py per the repo's layering rule). Internal only —
+    the service binds to localhost."""
+    s = get_settings()
+    with connect(s) as conn:
+        rows = list_catalog(conn)
+    return CatalogResponse(tools=[
+        CatalogTool(name=r["name"], role_mask=r["role_mask"], is_core=r["is_core"],
+                    description=r["description"], input_schema=r["input_schema"]) for r in rows])

@@ -31,8 +31,11 @@ func EncodeRequest(req *canonical.Request, model string) ([]byte, error) {
 
 // DecodeRequest parses an OpenAI chat request into the canonical model. System
 // messages fold into Request.System; other roles become text messages. The
-// model is intentionally dropped (routing concern, D24); tools are ignored this
-// step. Content may be a string or an array of text parts.
+// model is intentionally dropped (routing concern, D24). The client's `tools`
+// are the candidate universe for the full_catalog strategy (docs/05 §5.1), so we
+// decode them here into canonical.Tool; tool CALLS inside messages still wait for
+// STEP-12. Content may be a string or an array of text parts. Tool shape per
+// VERIFY V7: https://platform.openai.com/docs/api-reference/chat
 func DecodeRequest(body []byte) (*canonical.Request, error) {
 	var in struct {
 		Model               string   `json:"model"`
@@ -44,6 +47,14 @@ func DecodeRequest(body []byte) (*canonical.Request, error) {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
+		Tools []struct {
+			Type     string `json:"type"`
+			Function struct {
+				Name        string          `json:"name"`
+				Description string          `json:"description"`
+				Parameters  json.RawMessage `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
 		return nil, fmt.Errorf("decode openai request: %w", err)
@@ -53,6 +64,15 @@ func DecodeRequest(body []byte) (*canonical.Request, error) {
 		Stream:       in.Stream,
 		Temperature:  in.Temperature,
 		ClientFormat: canonical.WireOpenAI,
+	}
+	for _, t := range in.Tools {
+		if t.Function.Name == "" {
+			continue
+		}
+		req.Tools = append(req.Tools, canonical.Tool{
+			Name: t.Function.Name, Description: t.Function.Description,
+			InputSchema: t.Function.Parameters, Source: "mcp",
+		})
 	}
 	// max_tokens is deprecated in favor of max_completion_tokens; accept either.
 	if in.MaxTokens != nil {

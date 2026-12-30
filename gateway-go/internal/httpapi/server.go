@@ -14,6 +14,7 @@ import (
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/toolsel"
 )
 
 // ctxKey is unexported so only this package can set these request-scoped
@@ -44,6 +45,7 @@ type Server struct {
 	cfg     *config.Config
 	log     *slog.Logger
 	rtr     *router.Router
+	sel     *toolsel.Selector
 	mux     *http.ServeMux
 	ready   []ReadyCheck
 	httpSrv *http.Server
@@ -51,9 +53,10 @@ type Server struct {
 
 // New wires the mux, middleware chain and http.Server. It does not listen. rtr
 // may be nil (then the chat route is not registered — handy for tests that only
-// exercise health/auth).
-func New(cfg *config.Config, log *slog.Logger, rtr *router.Router) *Server {
-	s := &Server{cfg: cfg, log: log, rtr: rtr, mux: http.NewServeMux()}
+// exercise health/auth); sel may be nil (then /v1/tasks is not registered and
+// the chat handler skips tool selection, keeping the STEP-04 passthrough path).
+func New(cfg *config.Config, log *slog.Logger, rtr *router.Router, sel *toolsel.Selector) *Server {
+	s := &Server{cfg: cfg, log: log, rtr: rtr, sel: sel, mux: http.NewServeMux()}
 	s.routes()
 	s.httpSrv = &http.Server{
 		Addr:    cfg.ListenAddr,
@@ -71,6 +74,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
 	if s.rtr != nil {
 		s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
+	}
+	if s.sel != nil {
+		s.mux.HandleFunc("POST /v1/tasks", s.handleTasks)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/toolsel"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/transpile/openai"
 )
 
@@ -38,6 +39,28 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		sid = "s_" + randHex(8)
 	}
 	req.SessionID = sid
+	req.TaskID = r.Header.Get(telemetry.HdrTaskID)
+
+	// Tool selection (STEP-09): replace the client's candidate tools with the set
+	// the strategy chose for this caller's role. Skipped when no selector is
+	// wired (the STEP-04 passthrough path, used by some tests).
+	var strategy string
+	toolsSent := len(req.Tools)
+	if s.sel != nil {
+		mask, _ := RoleMaskFrom(r.Context())
+		sel, selErr := s.sel.Select(r.Context(), req, toolsel.Caller{Mask: mask}, r.Header.Get(telemetry.HdrStrategy))
+		if selErr != nil {
+			// Retrieval unreachable at task start → the request can't be served
+			// (docs/03 §3.7). A Redis outage is absorbed inside Select (degraded),
+			// not surfaced here.
+			s.log.Warn("tool selection failed", "request_id", RequestIDFrom(r.Context()), "err", selErr.Error())
+			s.writeError(w, http.StatusServiceUnavailable, "retrieval_unavailable", "tool selection failed: "+selErr.Error())
+			return
+		}
+		req.Tools = sel.Tools
+		strategy = sel.Strategy
+		toolsSent = len(sel.Tools)
+	}
 
 	// r.Context() carries the gateway.request span and is cancelled when the
 	// client disconnects, which cancels the upstream call (requirement 4).
@@ -60,6 +83,10 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	h.Set(telemetry.HdrProvider, result.Provider)
 	h.Set(telemetry.HdrFailover, strconv.Itoa(result.Failover))
 	h.Set(telemetry.HdrAttempts, result.Attempts)
+	if strategy != "" {
+		h.Set(telemetry.HdrStrategy, strategy)
+	}
+	h.Set(telemetry.HdrToolsSent, strconv.Itoa(toolsSent))
 	if tid := telemetry.TraceIDFromContext(r.Context()); tid != "" {
 		h.Set(telemetry.HdrTraceID, tid)
 	}

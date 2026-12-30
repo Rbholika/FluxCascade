@@ -14,7 +14,7 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-06 | done | see git log | progress/STEP-06.md | real catalog (129) + distractors (258) + 150 queries; CP1/2/3 cleared; human-check 30/30 |
 | STEP-07 | done | see git log | progress/STEP-07.md | ONNX embeddings (bge-small, 384-d) + idempotent seed (258 tools); RSS 222 MiB |
 | STEP-08 | done | 9627365 | progress/STEP-08.md | hybrid RRF + in-query RBAC; M1 hybrid recall@5 0.687, M10=0; DAY-2 checkpoint |
-| STEP-09 | todo | | | |
+| STEP-09 | done | see git log | progress/STEP-09.md | 4 strategies + Redis task sets + /v1/tasks + /v1/catalog; role re-check; per_task reuse verified |
 | STEP-10 | todo | | | |
 | STEP-11 | todo | | | day-3 checkpoint after this |
 | STEP-12 | todo | | | |
@@ -35,6 +35,6 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 ## Decisions applied this run
 - D9 → Accepted: ParadeDB `paradedb/paradedb:0.28.4-pg18`, verified ships pg_search 0.28.4 + pgvector 0.8.7.
 - D21, D22 → already Accepted; applied in compose (infra-only profiles, mem limits; Redis LRU working set).
-- D24 → confirmed Accepted by Richa (applies from STEP-09; not yet implemented).
+- D24 → Accepted and applied in STEP-09 (history-stateless gateway; Redis holds task tool sets only).
 - D25 → applied in STEP-02 (API key → role mask, constant-time).
 - D26 → Accepted (new, STEP-04): go.mod directive 1.23 → 1.26 for the OTel OTLP exporter's transitive deps. Richa approved.

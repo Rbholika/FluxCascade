@@ -39,7 +39,38 @@ type Config struct {
 	MaxBodyBytes    int64
 	ShutdownTimeout time.Duration
 	Debug           bool
+
+	// Tool selection + working set (STEP-09).
+	RedisAddr       string        // FLUX_REDIS_ADDR
+	RetrievalURL    string        // FLUX_RETRIEVAL_URL (retrieval-py base URL)
+	RetrieveTimeout time.Duration // FLUX_RETRIEVE_TIMEOUT_MS: bound on a /v1/retrieve call
+	TaskTTL         time.Duration // FLUX_TASK_TTL: how long a frozen task set lives in Redis
+	CatalogRefresh  time.Duration // FLUX_CATALOG_REFRESH: how often to reload the catalog
+	DefaultStrategy string        // FLUX_DEFAULT_STRATEGY (per_task, D1)
+	AllowOverrides  bool          // FLUX_ALLOW_OVERRIDES: honor X-Flux-Strategy / X-Flux-Chaos
+	RetrieveK       int           // FLUX_RETRIEVE_K: top-k tools per selection
+	RetrieveMode    string        // FLUX_RETRIEVE_MODE (hybrid)
 }
+
+// validStrategies / validModes gate the two config enums so a typo fails fast at
+// startup rather than silently selecting the default per request.
+var validStrategies = map[string]bool{
+	"full_catalog": true, "per_turn": true, "per_task": true, "core_plus_search": true,
+}
+var validModes = map[string]bool{
+	"hybrid": true, "bm25": true, "fts_and": true, "fts_or": true, "vector": true,
+}
+
+const (
+	defaultRedisAddr       = "127.0.0.1:6379"
+	defaultRetrievalURL    = "http://127.0.0.1:8090"
+	defaultRetrieveTimeout = 5 * time.Second
+	defaultTaskTTL         = 30 * time.Minute
+	defaultCatalogRefresh  = 5 * time.Minute
+	defaultStrategy        = "per_task"
+	defaultRetrieveK       = 8
+	defaultRetrieveMode    = "hybrid"
+)
 
 // Defaults in code (CLAUDE.md convention).
 const (
@@ -64,6 +95,53 @@ func Load() (*Config, error) {
 		MaxBodyBytes:    defaultMaxBodyBytes,
 		ShutdownTimeout: defaultShutdownTimeout,
 		Debug:           parseBool(os.Getenv("FLUX_DEBUG")),
+
+		RedisAddr:       getenv("FLUX_REDIS_ADDR", defaultRedisAddr),
+		RetrievalURL:    getenv("FLUX_RETRIEVAL_URL", defaultRetrievalURL),
+		RetrieveTimeout: defaultRetrieveTimeout,
+		TaskTTL:         defaultTaskTTL,
+		CatalogRefresh:  defaultCatalogRefresh,
+		DefaultStrategy: getenv("FLUX_DEFAULT_STRATEGY", defaultStrategy),
+		AllowOverrides:  parseBool(os.Getenv("FLUX_ALLOW_OVERRIDES")),
+		RetrieveK:       defaultRetrieveK,
+		RetrieveMode:    getenv("FLUX_RETRIEVE_MODE", defaultRetrieveMode),
+	}
+
+	for _, d := range []struct {
+		env string
+		dst *time.Duration
+	}{
+		{"FLUX_RETRIEVE_TIMEOUT_MS", &c.RetrieveTimeout},
+	} {
+		if v := os.Getenv(d.env); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("%s: want a positive integer (ms), got %q", d.env, v)
+			}
+			*d.dst = time.Duration(n) * time.Millisecond
+		}
+	}
+	for _, d := range []struct {
+		env string
+		dst *time.Duration
+	}{
+		{"FLUX_TASK_TTL", &c.TaskTTL},
+		{"FLUX_CATALOG_REFRESH", &c.CatalogRefresh},
+	} {
+		if v := os.Getenv(d.env); v != "" {
+			dur, err := time.ParseDuration(v)
+			if err != nil || dur <= 0 {
+				return nil, fmt.Errorf("%s: want a positive Go duration (e.g. 30m), got %q", d.env, v)
+			}
+			*d.dst = dur
+		}
+	}
+	if v := os.Getenv("FLUX_RETRIEVE_K"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return nil, fmt.Errorf("FLUX_RETRIEVE_K: want a positive integer, got %q", v)
+		}
+		c.RetrieveK = n
 	}
 
 	keys, err := parseAPIKeys(os.Getenv("FLUX_API_KEYS"))
@@ -107,6 +185,12 @@ func (c *Config) validate() error {
 	}
 	if c.MaxBodyBytes <= 0 {
 		return fmt.Errorf("FLUX_MAX_BODY_BYTES: must be positive")
+	}
+	if !validStrategies[c.DefaultStrategy] {
+		return fmt.Errorf("FLUX_DEFAULT_STRATEGY: must be one of full_catalog|per_turn|per_task|core_plus_search, got %q", c.DefaultStrategy)
+	}
+	if !validModes[c.RetrieveMode] {
+		return fmt.Errorf("FLUX_RETRIEVE_MODE: must be one of hybrid|bm25|fts_and|fts_or|vector, got %q", c.RetrieveMode)
 	}
 	return nil
 }

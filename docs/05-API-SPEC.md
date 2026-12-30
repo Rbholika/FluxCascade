@@ -53,6 +53,7 @@ The error body follows the **client's** format (OpenAI-style `{"error":{...}}` o
 | `unauthorized` | 401 | unknown API key |
 | `unsupported_field` | 400 | field or block type outside the subset |
 | `all_providers_failed` | 503 | every candidate failed before the first byte |
+| `retrieval_unavailable` | 503 | retrieval-py unreachable at task start, so no tool set could be selected (STEP-09; a Redis outage instead degrades to `per_turn`) |
 | `upstream_midstream` | n/a (in stream) | upstream died after the first byte |
 | `deref_limit` | n/a (final note) | max hops reached |
 | `body_too_large` | 413 | over `FLUX_MAX_BODY_BYTES` |

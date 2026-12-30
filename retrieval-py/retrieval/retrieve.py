@@ -133,6 +133,22 @@ def bm25_available(conn: psycopg.Connection) -> bool:
         return cur.fetchone() is not None
 
 
+def list_catalog(conn: psycopg.Connection) -> list[dict]:
+    """Return every tool with its role_mask, is_core flag and schema (NO RBAC
+    filter here — the caller is the gateway, which holds no DB driver and needs
+    the masks to build `full_catalog`, assemble the core set and re-check the
+    caller's role in-process, docs/03 §3.7). This is the one place the catalog's
+    role_mask leaves Postgres; `/v1/retrieve` never exposes it because its results
+    are already RBAC-filtered. Ordered by name for a deterministic payload (the
+    gateway re-sorts in Go, so this order is not itself a contract)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT name, role_mask, is_core, description, input_schema "
+            "FROM tools ORDER BY name")
+        cols = [d.name for d in cur.description]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+
 def retrieve(conn: psycopg.Connection, embedder: Embedder, *, query: str, role_mask: int,
              k: int, mode: Mode, candidate_depth: int, settings: Settings) -> tuple[list[dict], float, float]:
     """Run one retrieval. Returns (tools, embed_seconds, sql_seconds). The caller

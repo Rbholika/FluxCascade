@@ -57,7 +57,7 @@ func (s *fakeStream) Close() error { return nil }
 func chatServer(t *testing.T, p provider.Provider) *Server {
 	t.Helper()
 	cfg := &config.Config{ListenAddr: ":0", APIKeys: []config.APIKey{{Key: "devkey", Mask: 1}}, MaxBodyBytes: 1 << 20}
-	return New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), router.New(p))
+	return New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), router.New(p), nil)
 }
 
 func chatRequest(stream bool) *http.Request {

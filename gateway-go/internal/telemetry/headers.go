@@ -18,10 +18,11 @@ func NewTransport(base http.RoundTripper) http.RoundTripper {
 // the remaining ones (prefix hash, offloaded bytes, tools sent).
 const (
 	HdrSessionID = "X-Flux-Session-Id"
+	HdrTaskID    = "X-Flux-Task-Id" // request: task boundary for per_task/core_plus_search
 	HdrProvider  = "X-Flux-Provider"
 	HdrFailover  = "X-Flux-Failover"
 	HdrAttempts  = "X-Flux-Attempts"
-	HdrStrategy  = "X-Flux-Strategy"
+	HdrStrategy  = "X-Flux-Strategy" // request: override (guarded); response: strategy applied
 	HdrToolsSent = "X-Flux-Tools-Sent"
 	HdrTraceID   = "X-Flux-Trace-Id"
 )
