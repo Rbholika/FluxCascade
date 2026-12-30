@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/compiler"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/toolsel"
@@ -46,6 +47,7 @@ type Server struct {
 	log     *slog.Logger
 	rtr     *router.Router
 	sel     *toolsel.Selector
+	comp    *compiler.Compiler
 	mux     *http.ServeMux
 	ready   []ReadyCheck
 	httpSrv *http.Server
@@ -54,9 +56,10 @@ type Server struct {
 // New wires the mux, middleware chain and http.Server. It does not listen. rtr
 // may be nil (then the chat route is not registered — handy for tests that only
 // exercise health/auth); sel may be nil (then /v1/tasks is not registered and
-// the chat handler skips tool selection, keeping the STEP-04 passthrough path).
-func New(cfg *config.Config, log *slog.Logger, rtr *router.Router, sel *toolsel.Selector) *Server {
-	s := &Server{cfg: cfg, log: log, rtr: rtr, sel: sel, mux: http.NewServeMux()}
+// the chat handler skips tool selection, keeping the STEP-04 passthrough path);
+// comp may be nil (then the chat handler skips prefix compilation).
+func New(cfg *config.Config, log *slog.Logger, rtr *router.Router, sel *toolsel.Selector, comp *compiler.Compiler) *Server {
+	s := &Server{cfg: cfg, log: log, rtr: rtr, sel: sel, comp: comp, mux: http.NewServeMux()}
 	s.routes()
 	s.httpSrv = &http.Server{
 		Addr:    cfg.ListenAddr,

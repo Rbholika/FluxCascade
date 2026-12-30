@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/compiler"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/httpapi"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
@@ -76,7 +77,8 @@ func main() {
 		K: cfg.RetrieveK, Mode: cfg.RetrieveMode,
 	}, catalog, retriever, store, log)
 
-	srv := httpapi.New(cfg, log, rtr, selector)
+	comp := compiler.New(nil, "") // default volatile patterns, system-suffix placement
+	srv := httpapi.New(cfg, log, rtr, selector, comp)
 	srv.AddReadyCheck(httpapi.ReadyCheck{Name: "redis", Check: store.Ping})
 	srv.AddReadyCheck(httpapi.ReadyCheck{Name: "retrieval", Check: retrievalHealth(otelClient, cfg.RetrievalURL)})
 	log.Info("starting fluxcascade gateway",

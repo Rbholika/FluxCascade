@@ -62,6 +62,21 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		toolsSent = len(sel.Tools)
 	}
 
+	// Context compiler (STEP-10): sort tools, canonicalize schemas, move volatile
+	// values out of the cacheable prefix, and fingerprint it. The hash is stable
+	// across turns of a task whenever the tool set + static system are unchanged.
+	var prefixHash string
+	if s.comp != nil {
+		compiled, info, cerr := s.comp.Compile(r.Context(), req)
+		if cerr != nil {
+			s.log.Warn("compile failed", "request_id", RequestIDFrom(r.Context()), "err", cerr.Error())
+			s.writeError(w, http.StatusBadRequest, "unsupported_field", "could not compile request: "+cerr.Error())
+			return
+		}
+		req = compiled
+		prefixHash = info.Short()
+	}
+
 	// r.Context() carries the gateway.request span and is cancelled when the
 	// client disconnects, which cancels the upstream call (requirement 4).
 	es, result, err := s.rtr.Route(r.Context(), req)
@@ -87,6 +102,9 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.Set(telemetry.HdrStrategy, strategy)
 	}
 	h.Set(telemetry.HdrToolsSent, strconv.Itoa(toolsSent))
+	if prefixHash != "" {
+		h.Set(telemetry.HdrPrefixHash, prefixHash)
+	}
 	if tid := telemetry.TraceIDFromContext(r.Context()); tid != "" {
 		h.Set(telemetry.HdrTraceID, tid)
 	}
