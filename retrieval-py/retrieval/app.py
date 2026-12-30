@@ -11,7 +11,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from .db import connect
 from .embed import Embedder, get_embedder
+from .retrieve import Bm25Unavailable, Mode, retrieve
 from .settings import get_settings
 
 log = logging.getLogger("retrieval")
@@ -74,3 +76,58 @@ def embed(req: EmbedRequest) -> EmbedResponse:
         raise HTTPException(status_code=503, detail="model not loaded")
     vectors = embedder.embed(req.texts)
     return EmbedResponse(model=embedder.model_name, dim=embedder.dim, vectors=vectors)
+
+
+class RetrieveRequest(BaseModel):
+    query: str = Field(min_length=1)
+    role_mask: int
+    k: int = Field(default=8, ge=1, le=100)
+    mode: Mode = "hybrid"
+    candidate_depth: int | None = Field(default=None, ge=1, le=500)
+
+
+class RetrievedTool(BaseModel):
+    name: str
+    description: str
+    input_schema: dict
+    rrf: float
+    lex_rank: int | None = None
+    vec_rank: int | None = None
+
+
+class RetrieveResponse(BaseModel):
+    tools: list[RetrievedTool]
+    mode: Mode
+    timings_ms: dict
+
+
+@app.post("/v1/retrieve", response_model=RetrieveResponse)
+def retrieve_endpoint(req: RetrieveRequest) -> RetrieveResponse:
+    import time
+
+    s = get_settings()
+    if req.role_mask <= 0:  # non-zero required (docs/05 §5.2)
+        raise HTTPException(status_code=400, detail="role_mask must be a non-zero bitmask")
+    embedder = _state.get("embedder")
+    if embedder is None:
+        raise HTTPException(status_code=503, detail="model not loaded")
+    depth = req.candidate_depth or s.candidate_depth
+
+    t0 = time.perf_counter()
+    try:
+        with connect(s) as conn:
+            tools, embed_s, sql_s = retrieve(
+                conn, embedder, query=req.query, role_mask=req.role_mask, k=req.k,
+                mode=req.mode, candidate_depth=depth, settings=s)
+    except Bm25Unavailable:
+        raise HTTPException(status_code=400, detail="bm25 unavailable on this database") from None
+    total_s = time.perf_counter() - t0
+
+    return RetrieveResponse(
+        tools=[RetrievedTool(name=t["name"], description=t["description"],
+                             input_schema=t["input_schema"], rrf=round(t["rrf"], 6),
+                             lex_rank=t["lex_rank"], vec_rank=t["vec_rank"]) for t in tools],
+        mode=req.mode,
+        timings_ms={"embed": round(embed_s * 1000, 3), "sql": round(sql_s * 1000, 3),
+                    "total": round(total_s * 1000, 3)},
+    )

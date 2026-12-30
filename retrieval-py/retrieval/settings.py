@@ -24,6 +24,9 @@ class Settings:
     cache_dir: str = os.environ.get("FLUX_EMBED_CACHE", ".fastembed_cache")
     host: str = os.environ.get("FLUX_RET_HOST", "127.0.0.1")
     port: int = int(os.environ.get("FLUX_RET_PORT", "8090"))
+    # Reciprocal Rank Fusion constant (D18/§4.3) and default candidate depth per CTE.
+    rrf_k: int = int(os.environ.get("FLUX_RRF_K", "60"))
+    candidate_depth: int = int(os.environ.get("FLUX_CANDIDATE_DEPTH", "50"))
 
 
 def get_settings() -> Settings:
