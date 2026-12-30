@@ -4,15 +4,15 @@ Only measured values go here. One row per published number. The README and resum
 
 | Date | Metric | Value | N | Mock/real (provider, model) | Scenario | Result file | Commit | Notes |
 |---|---|---|---|---|---|---|---|---|
-| 2026-12-30 | M1 recall@5 — fts_and | 0.013 | 150 | local (no LLM) | retrieval-ablation | `evals/results/published/2026-12-30_retrieval-ablation_34fe59a.jsonl` | 34fe59a | synthetic; equiv-aware 0.013; MRR 0.013. websearch AND-semantics → weak NL baseline |
-| 2026-12-30 | M1 recall@5 — fts_or | 0.527 | 150 | local (no LLM) | retrieval-ablation | same file | 34fe59a | synthetic; equiv-aware 0.540; MRR 0.417. OR over query terms (stopwords removed) — fair lexical baseline |
-| 2026-12-30 | M1 recall@5 — bm25 | 0.587 | 150 | local (no LLM) | retrieval-ablation | same file | 34fe59a | synthetic; equiv-aware 0.603; MRR 0.485 |
-| 2026-12-30 | M1 recall@5 — vector | 0.600 | 150 | local (no LLM) | retrieval-ablation | same file | 34fe59a | synthetic; equiv-aware 0.617; MRR 0.441 |
-| 2026-12-30 | M1 recall@5 — hybrid (RRF k=60) | 0.690 | 150 | local (no LLM) | retrieval-ablation | same file | 34fe59a | synthetic; equiv-aware 0.710; MRR 0.542 — best mode |
-| 2026-12-30 | M5a retrieval latency total p50/p95 — hybrid | 41.2 / 50.4 ms | 150 | local (no LLM) | retrieval-ablation | same file | 34fe59a | synthetic; per-request connect included; bm25 27/30, fts_or 25/28, vector 33/39, fts_and 23/25 ms |
-| 2026-12-30 | M10 unauthorized-tool visibility | 0 | 150×4 roles×5 modes | local (no LLM) | retrieval-ablation | same file | 34fe59a | synthetic; RBAC predicate in every CTE; must be 0 |
+| 2026-12-30 | M1 recall@5 — fts_and | 0.013 | 150 | local (no LLM) | retrieval-ablation | `evals/results/published/2026-12-30_retrieval-ablation_d10d584.jsonl` | d10d584 | synthetic; equiv-aware 0.013; MRR 0.013. websearch AND-semantics → weak NL baseline |
+| 2026-12-30 | M1 recall@5 — fts_or | 0.527 | 150 | local (no LLM) | retrieval-ablation | same file | d10d584 | synthetic; equiv-aware 0.540; MRR 0.417. OR over query terms (stopwords removed) — fair lexical baseline |
+| 2026-12-30 | M1 recall@5 — bm25 | 0.587 | 150 | local (no LLM) | retrieval-ablation | same file | d10d584 | synthetic; equiv-aware 0.603; MRR 0.483 |
+| 2026-12-30 | M1 recall@5 — vector | 0.600 | 150 | local (no LLM) | retrieval-ablation | same file | d10d584 | synthetic; equiv-aware 0.617; MRR 0.441 |
+| 2026-12-30 | M1 recall@5 — hybrid (RRF k=60) | 0.683 | 150 | local (no LLM) | retrieval-ablation | same file | d10d584 | synthetic; equiv-aware 0.703; MRR 0.538 — best mode |
+| 2026-12-30 | M5a retrieval latency total p50/p95 — hybrid | 41.8 / 52.6 ms | 150 | local (no LLM) | retrieval-ablation | same file | d10d584 | synthetic; per-request connect included; bm25 27/31, fts_or 25/29, vector 35/46, fts_and 23/30 ms |
+| 2026-12-30 | M10 unauthorized-tool visibility | 0 | 150×4 roles×5 modes | local (no LLM) | retrieval-ablation | same file | d10d584 | synthetic; RBAC predicate in every CTE; must be 0 |
 
-Cited result files live in `evals/results/published/` (tracked in git); scratch runs under `evals/results/*.jsonl` stay ignored. A result file's rows carry the `git_sha` of the code commit the run was generated against (a file cannot contain its own commit hash), so the `Commit` column names that run-time commit.
+Cited result files live in `evals/results/published/` (tracked in git); scratch runs under `evals/results/*.jsonl` stay ignored. The eval refuses to run on a dirty tree unless `--allow-dirty` is passed (which stamps the rows and filename `dirty`), so a published file's `git_sha` names the exact committed, clean code that produced it; the `Commit` column is that commit. Determinism: on a fixed seeded DB two consecutive runs are byte-identical (750 rows). BM25-derived numbers (bm25 MRR, hybrid) can shift ≤~0.01–0.015 across a *fresh re-seed* because ParadeDB recomputes BM25 scores when the index is rebuilt; `recall@5` of the standalone modes and all equivalence-aware numbers are stable. Tie-breaks are `score DESC, name ASC` in every CTE and `-rrf, name` in fusion — see STEP-08 notes.
 
 ## Environment facts (measured, not results)
 | Date | Fact | Value | How measured |

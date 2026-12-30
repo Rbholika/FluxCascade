@@ -8,10 +8,17 @@ twins). A separate pass per single role measures M10 — tools returned that the
 caller's role cannot see — which must be 0 because the RBAC predicate is inside
 every CTE. Rows are written per docs/07 §7.4; a Markdown summary prints with N.
 
+Provenance guard: a result's git_sha only means something if the tree that
+produced it is committed, so by default the eval refuses to run on a dirty tree
+(uncommitted changes). Pass --allow-dirty for a scratch run; it stamps every row
+with "dirty": true and tags the filename, so a dirty run can never be mistaken
+for a published, commit-pinned one.
+
 Run (service must be up — make run-ret):  python -m fluxbench.retrieval_eval
 """
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import hashlib
 import json
@@ -69,6 +76,18 @@ def _git_sha() -> str:
         return "unknown"
 
 
+def _tree_dirty() -> bool:
+    """True if the working tree has uncommitted changes (tracked files).
+
+    We only care about tracked changes: scratch result files live in the
+    git-ignored evals/results/ and must not make the tree look dirty, so plain
+    `git status --porcelain` (which already hides ignored paths) is exactly right.
+    """
+    r = subprocess.run(["git", "status", "--porcelain"], capture_output=True,
+                       text=True, timeout=10, check=False)
+    return bool(r.stdout.strip())
+
+
 def _config_hash() -> str:
     return "sha256-" + hashlib.sha256(CONFIG_PATH.read_bytes()).hexdigest()[:12]
 
@@ -104,13 +123,16 @@ def available_modes(client: httpx.Client) -> list[str]:
 
 # ---- eval ------------------------------------------------------------------
 
-def run() -> dict:
+def run(dirty: bool = False) -> dict:
     queries = load_queries()
     masks = tool_masks()
     sha, cfg_hash = _git_sha(), _config_hash()
     ts = dt.datetime.now(dt.UTC).isoformat()
     RESULTS_DIR.mkdir(exist_ok=True)
-    out_path = RESULTS_DIR / f"{ts[:10]}_retrieval-ablation_{sha}.jsonl"
+    # A clean run keeps the canonical filename and row schema; a dirty run is
+    # tagged in both so it is never confused with a commit-pinned result.
+    suffix = f"{sha}-dirty" if dirty else sha
+    out_path = RESULTS_DIR / f"{ts[:10]}_retrieval-ablation_{suffix}.jsonl"
 
     summary: dict[str, dict] = {}
     rows: list[dict] = []
@@ -135,7 +157,7 @@ def run() -> dict:
                 mrre.append(_rr(names, gold, equiv=True))
                 for key, bucket in lat.items():
                     bucket.append(resp["timings_ms"][key])
-                rows.append(_result_row(ts, sha, cfg_hash, q["id"], mode, resp, names, gold, 0))
+                rows.append(_result_row(ts, sha, cfg_hash, q["id"], mode, resp, names, gold, 0, dirty))
 
             # M10: a pass per single role; count tools the role can't see.
             for bit in ROLE_BITS:
@@ -163,8 +185,8 @@ def run() -> dict:
     return {"summary": summary, "out_path": str(out_path), "n": len(queries)}
 
 
-def _result_row(ts, sha, cfg_hash, item_id, mode, resp, names, gold, unauth) -> dict:
-    return {
+def _result_row(ts, sha, cfg_hash, item_id, mode, resp, names, gold, unauth, dirty=False) -> dict:
+    row: dict = {
         "ts": ts, "git_sha": sha, "scenario": "retrieval-ablation", "config_hash": cfg_hash,
         "seed": 42, "upstream": "local", "synthetic": True, "item_id": item_id,
         "strategy": mode, "turns": 0, "input_tokens": 0, "output_tokens": 0,
@@ -177,6 +199,10 @@ def _result_row(ts, sha, cfg_hash, item_id, mode, resp, names, gold, unauth) -> 
         "reciprocal_rank_equiv": _rr(names, gold, equiv=True),
         "success": True, "assertion_failures": [], "errors": [],
     }
+    # Only stamp dirty runs; a clean run's rows stay byte-for-byte canonical.
+    if dirty:
+        row["dirty"] = True
+    return row
 
 
 def to_markdown(res: dict) -> str:
@@ -197,7 +223,18 @@ def to_markdown(res: dict) -> str:
 
 
 def main() -> int:
-    res = run()
+    ap = argparse.ArgumentParser(description="Retrieval ablation eval")
+    ap.add_argument("--allow-dirty", action="store_true",
+                    help="run even with uncommitted changes; stamps rows + filename 'dirty'")
+    args = ap.parse_args()
+
+    dirty = _tree_dirty()
+    if dirty and not args.allow_dirty:
+        print("refusing to run: git working tree is dirty - a result's git_sha must "
+              "name the exact committed code that produced it.\n"
+              "Commit your changes, or pass --allow-dirty for a scratch run.")
+        return 1
+    res = run(dirty=dirty)
     print(to_markdown(res))
     return 0
 

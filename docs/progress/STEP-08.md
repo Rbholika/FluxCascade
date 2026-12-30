@@ -1,4 +1,4 @@
-# STEP 08: hybrid retrieval with RBAC, four modes, first measured M1
+# STEP 08: hybrid retrieval with RBAC, five modes, first measured M1
 
 ## Built
 - `retrieval-py/retrieval/retrieve.py` — modes `fts_and | fts_or | bm25 | vector | hybrid`. The RBAC predicate `(role_mask & $mask) <> 0` is inside **every** ranking CTE. `rrf_fuse()` (pure, unit-tested) does the RRF sum `Σ 1/(k+r)` (k=60) and deterministic name tie-break; ranking + authorization stay in SQL. `bm25_available()` gates bm25 (400 if pg_search absent).
@@ -20,16 +20,16 @@
 Five modes (fts_or added as a fair lexical baseline after the first run; see the fix commit):
 | mode | recall@5 | recall@5 (equiv) | MRR | p50/p95 total ms | unauth |
 |---|---|---|---|---|---|
-| fts_and | 0.013 | 0.013 | 0.013 | 22.5 / 25.2 | 0 |
-| fts_or | 0.527 | 0.540 | 0.417 | 24.8 / 27.9 | 0 |
-| bm25 | 0.587 | 0.603 | 0.485 | 26.9 / 30.0 | 0 |
-| vector | 0.600 | 0.617 | 0.441 | 32.8 / 39.3 | 0 |
-| **hybrid** | **0.690** | **0.710** | **0.542** | 41.2 / 50.4 | 0 |
+| fts_and | 0.013 | 0.013 | 0.013 | 22.7 / 29.8 | 0 |
+| fts_or | 0.527 | 0.540 | 0.417 | 25.1 / 29.1 | 0 |
+| bm25 | 0.587 | 0.603 | 0.483 | 26.7 / 30.6 | 0 |
+| vector | 0.600 | 0.617 | 0.441 | 35.0 / 46.2 | 0 |
+| **hybrid** | **0.683** | **0.703** | **0.538** | 41.8 / 52.6 | 0 |
 
-Result file: `evals/results/published/2026-12-30_retrieval-ablation_34fe59a.jsonl`. Logged in docs/18.
+Result file: `evals/results/published/2026-12-30_retrieval-ablation_d10d584.jsonl` (commit d10d584, clean tree). Logged in docs/18.
 
 ## What the ablation showed
-- **Hybrid wins** (recall@5 0.687 vs vector 0.600, bm25 0.580): BM25 and vector catch different queries, and RRF fuses them without score calibration.
+- **Hybrid wins** (recall@5 0.683 vs vector 0.600, bm25 0.587): BM25 and vector catch different queries, and RRF fuses them without score calibration.
 - **fts_and is a weak baseline** (0.013): `websearch_to_tsquery` is AND-semantics, so a NL query rarely shares *all* tokens with a tool's text. **fts_or** (same lexemes, OR) is the fair lexical baseline at 0.527; bm25 (0.587) edges it out and is what hybrid fuses on the ParadeDB path.
 - **Equivalence-aware is ~+0.02** over strict — the GitHub twins account for a small, real share of "misses" that are actually correct.
 
@@ -38,6 +38,7 @@ Result file: `evals/results/published/2026-12-30_retrieval-ablation_34fe59a.json
 - **RRF fusion sum is in Python (`rrf_fuse`), ranking + RBAC in SQL.** §4.3 sketches a single-query GROUP BY; splitting the trivial `Σ 1/(k+r)` into a tested pure function keeps the fusion math defensible while authorization stays structural in every CTE. Behaviour is identical (k=60, ties by name).
 - **Per-request DB connection** (localhost, low QPS). A pool is a later optimization if latency needs it.
 - bm25/hybrid set `paradedb.planner_warnings='off'` per transaction — the warnings are perf-only (RBAC post-filter + name tie-break at N≈10²; D13), correctness holds.
+- **Determinism (investigated after the first runs showed bm25 drifting 0.580→0.587).** Cause: a fresh `make seed` **rebuilds the ParadeDB BM25 index**, and ParadeDB recomputes BM25 scores from the new segment layout, so a few near-tied tools can swap adjacent ranks. Tie-breaks were already deterministic — `score DESC, name ASC` in every CTE, `-rrf, name` in `rrf_fuse` (the GitHub twins aren't exact-tied: archived 10.52 > official 9.36 for "list issues", so `name ASC` never even engages there). The drift is purely upstream re-scoring on index rebuild, not our ordering. Confirmed with a guard: **two consecutive runs on the same seeded DB are byte-identical** (750 rows, every mode). Across a fresh re-seed, standalone `recall@5` and all equivalence-aware numbers are stable; only BM25-derived `MRR`/hybrid move ≤~0.01–0.015 (gold shifts between adjacent ranks). So we publish from one fixed seeded DB and the eval now **refuses a dirty tree** (or marks `--allow-dirty` runs), tying every published `git_sha` to clean, committed code.
 
 ## Teach-back
 1. **Why the filter must be inside every CTE.** If you took top-k first and filtered after, an unauthorized tool could push an authorized one out of the k, and a later refactor could leak it. In-CTE filtering makes a leak structurally impossible — the property test proves it over all roles.
@@ -45,8 +46,8 @@ Result file: `evals/results/published/2026-12-30_retrieval-ablation_34fe59a.json
 3. **Why hybrid beat both single modes.** Lexical nails exact term matches (tool names/params), vector nails paraphrases; the queries are a mix, so fusing ranks recovers wins each mode misses alone.
 
 ## Defend-it
-- *Prove unauthorized tools can never be returned.* Structural (predicate in every CTE) + the property test over role bits 0..3 and combos, + the direct admin-only-absent check. M10 = 0 across 150×4×4.
-- *What did the ablation show?* Hybrid best (0.690), vector ≥ bm25 on recall but bm25 better on MRR (ranks exact matches higher); fts_or (0.527) a fair lexical baseline, fts_and (0.013) weak due to AND-semantics.
+- *Prove unauthorized tools can never be returned.* Structural (predicate in every CTE) + the property test over role bits 0..3 and combos, + the direct admin-only-absent check. M10 = 0 across 150×4×5.
+- *What did the ablation show?* Hybrid best (0.683), vector ≥ bm25 on recall but bm25 better on MRR (ranks exact matches higher); fts_or (0.527) a fair lexical baseline, fts_and (0.013) weak due to AND-semantics.
 
 ## Numbers produced
-M1 (recall@5 + MRR, 4 modes), M5a (retrieval latency p50/p95), M10 (= 0) — all in docs/18, labeled synthetic, N=150, local.
+M1 (recall@5 + MRR, 5 modes), M5a (retrieval latency p50/p95), M10 (= 0) — all in docs/18, labeled synthetic, N=150, local.
