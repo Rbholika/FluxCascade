@@ -26,6 +26,14 @@ Report N, mean and (for rates) a 95% Wilson interval; for latency, percentiles o
 | Query set | Gemini free tier generation in small batches → gold tools; 30 hand-checked by Richa | ~150 | `synthetic: true`, `human_checked` |
 | Agent tasks | hand-written DevIntel-style scenarios (log triage, PR lookup, incident notes), scripted mock MCP tool outputs incl. large outputs | 20-40 tasks, 3-8 turns each | `synthetic: true` |
 
+**Bias guard (M2).** The query set is written by a generator LLM (recorded in
+`queries.jsonl`'s metadata line: `generator_model`, as of STEP-06 `gemini-3.8-flash`,
+2026-12-30). M2 (tool-selection F1) scores the tool calls a model *makes* against the
+gold tools. That scored model MUST be different from the generator — a different Gemini
+model or Groq — so the benchmark never rewards a model for picking tools from queries it
+wrote for itself. If only one real provider is reachable, hold M2 for a run where a
+distinct model is available rather than scoring the generator against its own queries.
+
 ## 7.3 Scenarios
 | Scenario | Strategy | Chaos | Upstream | Metrics |
 |---|---|---|---|---|

@@ -16,8 +16,15 @@ VERIFY V2 (Gemini REST), confirmed 2026-12-30:
   candidates[0].content.parts[0].text; usageMetadata.cachedContentTokenCount.
   https://aistudio.google.com/api-reference/generate-content/generate-content
 NOTE: free-tier model ids rotate (docs/08 §8.2). models.list on 2026-12-30 showed
-gemini-2.0-flash retired; config now uses the smallest available Flash-class model
-(gemini-2.5-flash-lite). Confirm free-tier limits before the real call (Day-4).
+gemini-2.0-flash retired; config uses the newest stable non-lite Flash model
+(gemini-3.8-flash) as the GENERATOR. Bias guard (docs/07 §7.2): M2 (tool-selection
+F1) must be scored with a DIFFERENT model (or Groq), never the generator, so the
+benchmark does not reward queries a model wrote for itself.
+
+The generator model id + date are recorded in a metadata line (kind="meta") at the
+top of queries.jsonl. Readers skip any line without gold_tools. Network/parse
+failures are retried once per batch; a second failure on the same batch aborts the
+run (429s honour Retry-After and do not count as the hard failure).
 
 Run:  python -m fluxbench.datasets.gen_queries --dry-run   # planned request count, no call
       python -m fluxbench.datasets.gen_queries             # calls the LLM (budget-guarded)
@@ -28,7 +35,10 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import time
+from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -48,7 +58,7 @@ QTYPES = ("paraphrase", "keyword", "multi_step", "hard_negative")
 
 
 class QueryRow(BaseModel):
-    """One benchmark query. gold_tools are qualified real ids (server/name)."""
+    """One benchmark query. gold_tools are qualified real ids (server__name)."""
     model_config = ConfigDict(extra="forbid")
     id: str
     query: str = Field(min_length=3)
@@ -160,31 +170,63 @@ class PolicyError(Exception):
 
 # ----- main -----------------------------------------------------------------
 
+def _git_sha() -> str:
+    try:
+        out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT,
+                             capture_output=True, text=True, timeout=10, check=False)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def _fetch_batch(client: httpx.Client, model: str, api_key: str, prompt: str,
+                 budget: int, calls: list[int]) -> list:
+    """One batch request, retried once on a hard failure, aborting on the second.
+    429s honour Retry-After and are not the hard failure (capped to avoid a loop).
+    Auth/policy errors (401/403) never retry. `calls` holds the running request
+    count so the budget is checked before every HTTP request actually sent."""
+    hard_fails = 0
+    rl_waits = 0
+    while True:
+        if calls[0] >= budget:
+            raise RuntimeError(f"request budget {budget} reached before target")
+        try:
+            calls[0] += 1
+            resp = call_gemini(client, model, api_key, prompt)
+            items = json.loads(_extract_text(resp))
+            return items if isinstance(items, list) else []
+        except PolicyError:
+            raise  # never retried
+        except RateLimited as e:
+            rl_waits += 1
+            if rl_waits > 3:
+                raise RuntimeError("too many 429s on one batch; aborting") from e
+            time.sleep(e.retry_after or 5.0)
+        except (httpx.HTTPError, KeyError, json.JSONDecodeError) as e:
+            hard_fails += 1
+            if hard_fails >= 2:
+                raise RuntimeError(f"batch failed twice ({type(e).__name__}); aborting") from e
+            time.sleep(2.0)
+
+
 def generate(argv_out: Path, model: str, target: int, batch: int,
-             reals, dis_tools, api_key: str, budget: int) -> dict:
+             reals, dis_tools, api_key: str, budget: int, meta: dict) -> dict:
     real_ids = {t.id for t in reals}
     rows: list[QueryRow] = []
     dropped = 0
-    calls = 0
+    calls = [0]
     n = len(reals)
     with httpx.Client() as client:
         start = 0
         while len(rows) < target:
-            if calls >= budget:
-                raise RuntimeError(f"request budget {budget} reached before target {target}")
             window, decoys = _catalog_window(reals, dis_tools, start % n, batch, n_decoys=3)
             prompt = build_prompt(window, decoys, batch)
-            try:
-                resp = call_gemini(client, model, api_key, prompt)
-            except RateLimited as e:
-                time.sleep(e.retry_after or 5.0)
-                continue
-            calls += 1
-            try:
-                items = json.loads(_extract_text(resp))
-            except (KeyError, json.JSONDecodeError):
-                continue
-            for it in items if isinstance(items, list) else []:
+            items = _fetch_batch(client, model, api_key, prompt, budget, calls)
+            for it in items:
+                if not isinstance(it, dict):
+                    dropped += 1
+                    continue
+                # gold must be REAL ids only; a decoy id or unknown id drops the row.
                 gold = [g for g in it.get("gold_tools", []) if g in real_ids]
                 if not gold or len(gold) > 2:
                     dropped += 1
@@ -196,8 +238,11 @@ def generate(argv_out: Path, model: str, target: int, batch: int,
                     dropped += 1
             start += batch
     rows = rows[:target]
-    argv_out.write_text("\n".join(r.model_dump_json() for r in rows) + "\n", encoding="utf-8")
-    return {"written": len(rows), "dropped": dropped, "calls": calls}
+    mix = dict(Counter(r.type for r in rows))
+    meta = {**meta, "kind": "meta", "count": len(rows), "type_mix": mix}
+    lines = [json.dumps(meta)] + [r.model_dump_json() for r in rows]
+    argv_out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"written": len(rows), "dropped": dropped, "calls": calls[0], "mix": mix}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -229,8 +274,23 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     reals = catalog.load_real_tools()
     dis_tools = json.loads(DISTRACTORS_PATH.read_text(encoding="utf-8"))["tools"] if DISTRACTORS_PATH.exists() else []
-    res = generate(Path(args.out), model, target, batch, reals, dis_tools, api_key, budget)
-    print(f"wrote {res['written']} queries ({res['dropped']} dropped) in {res['calls']} LLM calls -> {args.out}")
+    full_cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    meta = {
+        "generator_model": model,
+        "generated_at": datetime.now(UTC).strftime("%Y-%m-%d"),
+        "git_sha": _git_sha(),
+        "seed": int(full_cfg.get("seed", 0)),
+        "catalog_real": len(reals),
+        "synthetic": True,
+        "note": "Synthetic queries from catalog text only. Bias guard (docs/07 "
+                "§7.2): M2 must be scored with a different model, never the generator.",
+    }
+    res = generate(Path(args.out), model, target, batch, reals, dis_tools, api_key, budget, meta)
+    mix = ", ".join(f"{k}={v}" for k, v in sorted(res["mix"].items()))
+    print(f"wrote {res['written']} queries ({res['dropped']} dropped as invalid gold) "
+          f"in {res['calls']} LLM calls -> {args.out}")
+    print(f"generator model: {model} ({meta['generated_at']})")
+    print(f"type mix: {mix}")
     return 0
 
 

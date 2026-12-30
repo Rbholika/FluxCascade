@@ -87,12 +87,15 @@ def test_queries_file_valid_if_present():
     if not path.exists():
         pytest.skip("queries.jsonl not generated yet (gated on the Gemini checkpoint)")
     real_ids = {t.id for t in catalog.load_real_tools()}
+    seen = 0
     for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
+        if not line.strip() or json.loads(line).get("kind") == "meta":
+            continue  # skip the leading provenance/metadata line
         row = QueryRow.model_validate_json(line)   # schema
         for g in row.gold_tools:
             assert g in real_ids, f"gold tool {g} not a real tool id"
+        seen += 1
+    assert seen > 0
 
 
 # ----- catalog V10 shape ----------------------------------------------------

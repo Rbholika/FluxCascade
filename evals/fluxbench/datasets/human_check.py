@@ -35,7 +35,17 @@ def _cfg() -> dict:
 
 
 def _read_queries(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    """Query rows only; the leading metadata line (kind="meta", no gold_tools) is
+    provenance, not a query, and is skipped."""
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        d = json.loads(line)
+        if d.get("kind") == "meta" or "gold_tools" not in d:
+            continue
+        out.append(d)
+    return out
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -85,13 +95,17 @@ def score() -> int:
     agree = sum(1 for v in labels.values() if v)
     n = len(labels)
     lo, hi = wilson(agree, n)
-    # Write results back into queries.jsonl.
-    rows = _read_queries(QUERIES_PATH)
-    for r in rows:
-        if r["id"] in labels:
-            r["human_checked"] = True
-            r["human_agrees"] = labels[r["id"]]
-    QUERIES_PATH.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    # Write results back into queries.jsonl, preserving the leading meta line.
+    out_lines: list[str] = []
+    for line in QUERIES_PATH.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        d = json.loads(line)
+        if d.get("id") in labels:
+            d["human_checked"] = True
+            d["human_agrees"] = labels[d["id"]]
+        out_lines.append(json.dumps(d))
+    QUERIES_PATH.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
     rate = agree / n
     print(f"agreement: {agree}/{n} = {rate:.3f}  (95% Wilson [{lo:.3f}, {hi:.3f}])")
     print(f"wrote human_checked/human_agrees back to {QUERIES_PATH}")
