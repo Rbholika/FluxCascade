@@ -18,6 +18,19 @@ flux-bench produces **every** number FluxCascade claims. Nothing in README or re
 
 Report N, mean and (for rates) a 95% Wilson interval; for latency, percentiles over at least 200 samples where possible (mock), and state N when smaller.
 
+**Equivalence groups (M1, M2).** `github-archived` and `github-official` expose
+functionally identical tools (17 bare names overlap), and queries are server-agnostic
+— they never name a server. So M1 (recall@k) and M2 (F1) are reported **twice, both
+labeled**: *strict* (the retrieved/called id equals a gold id) and *equivalence-aware*
+(a hit when the id shares an equivalence group with a gold id). Groups are declared
+explicitly in `evals/config/equivalences.yaml` (one group per overlapping bare name with
+the same purpose, verified from the tool descriptions); scorers use
+`fluxbench/datasets/equivalences.py` (`canonical`, `recall_at_k`, `selection_prf`). A
+tool in no group is its own singleton, so equivalence-aware equals strict everywhere
+except the GitHub twins. The headline retrieval number is the strict score; the
+equivalence-aware score is reported alongside it so the GitHub overlap is not scored as
+error.
+
 ## 7.2 Datasets
 | Dataset | Source | Size target (config) | Label |
 |---|---|---|---|

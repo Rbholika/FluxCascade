@@ -1,0 +1,52 @@
+# Equivalence groups for scoring (STEP-06, added after query generation).
+#
+# Why: github-archived and github-official expose functionally identical tools,
+# and the benchmark queries are server-agnostic (a query never names a server).
+# Without grouping, retrieval recall@k and tool-selection F1 would wrongly
+# penalise returning the "other" GitHub server's tool when either one satisfies
+# the user's intent. Scorers therefore report BOTH a strict score (exact gold id)
+# and an equivalence-aware score (a hit if the retrieved/called id shares an
+# equivalence group with a gold id). See docs/07 §7.1.
+#
+# Selection rule: one group per bare tool name that appears in BOTH
+# github-archived and github-official AND has the same purpose, verified from the
+# tool descriptions in data/mcp_real/*.json on 2026-12-30. 17 bare names overlap
+# and all 17 share purpose, so all 17 are grouped. (search_code/search_issues
+# differ only in backend phrasing — semantic vs keyword — but serve the same
+# intent, so they are grouped.) Members are __-qualified catalog ids. Any tool
+# not listed here forms its own singleton group.
+groups:
+  - id: gh:add_issue_comment
+    members: [github-archived__add_issue_comment, github-official__add_issue_comment]
+  - id: gh:create_branch
+    members: [github-archived__create_branch, github-official__create_branch]
+  - id: gh:create_or_update_file
+    members: [github-archived__create_or_update_file, github-official__create_or_update_file]
+  - id: gh:create_pull_request
+    members: [github-archived__create_pull_request, github-official__create_pull_request]
+  - id: gh:create_repository
+    members: [github-archived__create_repository, github-official__create_repository]
+  - id: gh:fork_repository
+    members: [github-archived__fork_repository, github-official__fork_repository]
+  - id: gh:get_file_contents
+    members: [github-archived__get_file_contents, github-official__get_file_contents]
+  - id: gh:list_commits
+    members: [github-archived__list_commits, github-official__list_commits]
+  - id: gh:list_issues
+    members: [github-archived__list_issues, github-official__list_issues]
+  - id: gh:list_pull_requests
+    members: [github-archived__list_pull_requests, github-official__list_pull_requests]
+  - id: gh:merge_pull_request
+    members: [github-archived__merge_pull_request, github-official__merge_pull_request]
+  - id: gh:push_files
+    members: [github-archived__push_files, github-official__push_files]
+  - id: gh:search_code
+    members: [github-archived__search_code, github-official__search_code]
+  - id: gh:search_issues
+    members: [github-archived__search_issues, github-official__search_issues]
+  - id: gh:search_repositories
+    members: [github-archived__search_repositories, github-official__search_repositories]
+  - id: gh:search_users
+    members: [github-archived__search_users, github-official__search_users]
+  - id: gh:update_pull_request_branch
+    members: [github-archived__update_pull_request_branch, github-official__update_pull_request_branch]

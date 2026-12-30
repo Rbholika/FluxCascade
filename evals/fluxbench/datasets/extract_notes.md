@@ -14,6 +14,16 @@ models.list; gemini-2.0-flash is retired). **Bias guard (docs/07 §7.2):** M2
 (tool-selection F1) must be scored with a *different* model (another Gemini or Groq),
 never the generator.
 
+## Equivalence groups (scoring)
+
+`github-archived` and `github-official` expose functionally identical tools (17
+overlapping bare names), and queries never name a server. `config/equivalences.yaml`
+declares one group per overlapping bare name with the same purpose (verified from the
+tool descriptions). Scoring reports **both** a strict score and an equivalence-aware
+score (a hit when the retrieved/called id shares a group with a gold id) via
+`fluxbench/datasets/equivalences.py`. Any tool not listed is its own singleton group.
+See docs/07 §7.1. The queries were **not** regenerated for this.
+
 ## Fidelity (honest caveats — defend these in interview)
 
 **Tool-level descriptions are verbatim for every server.** The current reference

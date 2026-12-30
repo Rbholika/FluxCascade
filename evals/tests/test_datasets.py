@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from fluxbench.datasets import catalog, distractors, roles
+from fluxbench.datasets import catalog, distractors, equivalences, roles
 from fluxbench.datasets.gen_queries import QueryRow
 from pydantic import ValidationError
 
@@ -119,6 +119,37 @@ def test_ids_are_valid_function_names():
     for tid in [t.id for t in reals] + [t["qualified_name"] for t in dist["tools"]]:
         assert catalog.ID_RE.match(tid), tid
         assert "__" in tid and "/" not in tid
+
+
+def test_equivalence_groups_well_formed():
+    m2g = equivalences._member_to_group()
+    assert m2g, "equivalences.yaml should define groups"
+    real_ids = {t.id for t in catalog.load_real_tools()}
+    groups: dict[str, list[str]] = {}
+    for member, gid in m2g.items():
+        assert member in real_ids, f"equivalence member {member} not a real tool id"
+        groups.setdefault(gid, []).append(member)
+    # Each group spans both GitHub servers and is symmetric under canonical().
+    for gid, members in groups.items():
+        assert len(members) >= 2, gid
+        servers = {m.split("__", 1)[0] for m in members}
+        assert servers == {"github-archived", "github-official"}, (gid, servers)
+        assert len({equivalences.canonical(m) for m in members}) == 1
+
+
+def test_equivalence_aware_vs_strict_scoring():
+    arc, off = "github-archived__list_issues", "github-official__list_issues"
+    other = "git__git_status"
+    # strict: the twin is a miss; equivalence-aware: the twin is a hit.
+    assert equivalences.is_hit(off, [arc], equivalence_aware=False) is False
+    assert equivalences.is_hit(off, [arc], equivalence_aware=True) is True
+    # a non-GitHub tool is its own group -> same under both modes.
+    assert equivalences.is_hit(other, [arc], equivalence_aware=True) is False
+    assert equivalences.recall_at_k([off], [arc], 5, equivalence_aware=False) == 0.0
+    assert equivalences.recall_at_k([off], [arc], 5, equivalence_aware=True) == 1.0
+    _, _, f1_strict = equivalences.selection_prf([off], [arc], equivalence_aware=False)
+    _, _, f1_equiv = equivalences.selection_prf([off], [arc], equivalence_aware=True)
+    assert f1_strict == 0.0 and f1_equiv == 1.0
 
 
 def test_tool_descriptions_match_source_if_cached():
