@@ -1,0 +1,50 @@
+# STEP 08: hybrid retrieval with RBAC, four modes, first measured M1
+
+## Built
+- `retrieval-py/retrieval/retrieve.py` — modes `fts | bm25 | vector | hybrid`. The RBAC predicate `(role_mask & $mask) <> 0` is inside **every** ranking CTE. `rrf_fuse()` (pure, unit-tested) does the RRF sum `Σ 1/(k+r)` (k=60) and deterministic name tie-break; ranking + authorization stay in SQL. `bm25_available()` gates bm25 (400 if pg_search absent).
+- `retrieval-py/retrieval/app.py` — `POST /v1/retrieve` per docs/05 §5.2 (`tools[].{name,description,input_schema,rrf,lex_rank,vec_rank}`, `timings_ms{embed,sql,total}`); 400 on zero mask or bm25-unavailable.
+- `retrieval-py/tests/{test_rrf,test_modes,test_rbac_property}.py` + `conftest.py` — RRF math on a hand-built example (pure); each mode ≤ k and deterministic (DB); the RBAC **property test** over role bits 0..3 and combinations × modes × sample queries (unauthorized = 0), plus admin-only `filesystem__delete_file` absent for the developer role. DB tests skip when Postgres is down.
+- `evals/fluxbench/retrieval_eval.py` — calls the service for every query × mode (union-of-roles pass for recall@5/MRR, a per-role pass for M10), writes §7.4 rows to `evals/results/<date>_retrieval-ablation_<sha>.jsonl`, prints a Markdown summary with N. Reports strict **and** equivalence-aware scores (docs/07 §7.1).
+- Settings: `rrf_k` (60), `candidate_depth` (50).
+
+## VERIFY checked (live, pg_search 0.28.4 / pgvector, 2026-12-30)
+- **V5 ParadeDB:** bm25 = `id @@@ paradedb.match('search_text', $q)` (plain-term builder — the bare `@@@ $text` form **500s** on `:`/`(` in NL queries; reproduced and fixed), BM25 score `pdb.score(id)` (`paradedb.score` is deprecated V1). Cited in `retrieve.py`.
+- **V6 pgvector:** cosine `embedding <=> $qv`; `EXPLAIN` shows a Seq Scan (no vector index) — the exact scan v1 wants (D13).
+
+## Verification (acceptance criteria)
+- `make test`: Go `-race` ok + pytest green **including the RBAC property test**.
+- `retrieval_eval` prints a table for all modes with N=150; **unauthorized_visible = 0** everywhere.
+- curl `/v1/retrieve` returns ranked tools with `lex_rank/vec_rank/rrf` and `timings_ms`.
+
+## First measured numbers (synthetic, N=150, local, no LLM)
+| mode | recall@5 | recall@5 (equiv) | MRR | p50/p95 total ms | unauth |
+|---|---|---|---|---|---|
+| fts | 0.013 | 0.013 | 0.013 | 22.7 / 25.3 | 0 |
+| bm25 | 0.580 | 0.603 | 0.495 | 28.2 / 38.1 | 0 |
+| vector | 0.600 | 0.617 | 0.441 | 33.7 / 42.8 | 0 |
+| **hybrid** | **0.687** | **0.707** | **0.547** | 40.2 / 50.3 | 0 |
+
+Result file: `evals/results/2026-12-30_retrieval-ablation_9627365.jsonl`. Logged in docs/18.
+
+## What the ablation showed
+- **Hybrid wins** (recall@5 0.687 vs vector 0.600, bm25 0.580): BM25 and vector catch different queries, and RRF fuses them without score calibration.
+- **fts is a weak baseline** (0.013): `websearch_to_tsquery` is AND-semantics, so a NL query rarely shares *all* tokens with a tool's text. bm25 (the real lexical mode on the ParadeDB path) is what hybrid fuses.
+- **Equivalence-aware is ~+0.02** over strict — the GitHub twins account for a small, real share of "misses" that are actually correct.
+
+## Deviations / notes
+- **Hybrid's lexical arm is BM25 on the ParadeDB path** (FTS only as the portable fallback), as the step requires; wiring it to FTS first made hybrid == vector (caught in the ablation, fixed).
+- **RRF fusion sum is in Python (`rrf_fuse`), ranking + RBAC in SQL.** §4.3 sketches a single-query GROUP BY; splitting the trivial `Σ 1/(k+r)` into a tested pure function keeps the fusion math defensible while authorization stays structural in every CTE. Behaviour is identical (k=60, ties by name).
+- **Per-request DB connection** (localhost, low QPS). A pool is a later optimization if latency needs it.
+- bm25/hybrid set `paradedb.planner_warnings='off'` per transaction — the warnings are perf-only (RBAC post-filter + name tie-break at N≈10²; D13), correctness holds.
+
+## Teach-back
+1. **Why the filter must be inside every CTE.** If you took top-k first and filtered after, an unauthorized tool could push an authorized one out of the k, and a later refactor could leak it. In-CTE filtering makes a leak structurally impossible — the property test proves it over all roles.
+2. **Why RRF, not a weighted score sum.** BM25 scores and cosine similarities live on different, uncalibrated scales; rank reciprocals are comparable without tuning a weight.
+3. **Why hybrid beat both single modes.** Lexical nails exact term matches (tool names/params), vector nails paraphrases; the queries are a mix, so fusing ranks recovers wins each mode misses alone.
+
+## Defend-it
+- *Prove unauthorized tools can never be returned.* Structural (predicate in every CTE) + the property test over role bits 0..3 and combos, + the direct admin-only-absent check. M10 = 0 across 150×4×4.
+- *What did the ablation show?* Hybrid best (0.687), vector ≥ bm25 on recall but bm25 better on MRR (ranks exact matches higher); fts weak due to AND-semantics.
+
+## Numbers produced
+M1 (recall@5 + MRR, 4 modes), M5a (retrieval latency p50/p95), M10 (= 0) — all in docs/18, labeled synthetic, N=150, local.

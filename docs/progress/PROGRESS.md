@@ -13,7 +13,7 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-05 | done | see git log | progress/STEP-05.md | SQL migrations + idempotent migrate runner |
 | STEP-06 | done | see git log | progress/STEP-06.md | real catalog (129) + distractors (258) + 150 queries; CP1/2/3 cleared; human-check 30/30 |
 | STEP-07 | done | see git log | progress/STEP-07.md | ONNX embeddings (bge-small, 384-d) + idempotent seed (258 tools); RSS 222 MiB |
-| STEP-08 | todo | | | day-2 checkpoint after this |
+| STEP-08 | done | 9627365 | progress/STEP-08.md | hybrid RRF + in-query RBAC; M1 hybrid recall@5 0.687, M10=0; DAY-2 checkpoint |
 | STEP-09 | todo | | | |
 | STEP-10 | todo | | | |
 | STEP-11 | todo | | | day-3 checkpoint after this |
