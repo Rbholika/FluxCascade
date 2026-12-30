@@ -152,6 +152,16 @@ def test_equivalence_aware_vs_strict_scoring():
     assert f1_strict == 0.0 and f1_equiv == 1.0
 
 
+def test_review_helpers():
+    from fluxbench.datasets import human_check as hc
+    assert hc._oneline("a\n b   c\t") == "a b c"
+    by_id = {t.id: t for t in catalog.load_real_tools()}
+    gold = ["git__git_add"]
+    alikes = hc._look_alikes(gold, by_id, k=3)
+    assert len(alikes) == 3
+    assert all(t.id not in gold for t in alikes)  # never returns a gold tool
+
+
 def test_tool_descriptions_match_source_if_cached():
     # Re-check stored tool descriptions against the git-ignored _source cache.
     from fluxbench.datasets import _extract
