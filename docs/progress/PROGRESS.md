@@ -19,7 +19,7 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-11 | done | see git log | progress/STEP-11.md | content-addressed offloading + bounded flux_deref loop (max 2 hops); cross-session denial (T2); deref never adds tools (T3); search_tools adds; X-Flux-Offloaded-Bytes + deref.loop span verified |
 | STEP-12 | done | see git log | progress/STEP-12.md | OpenAI↔canonical↔Anthropic transpiler (tool calls, streamed-arg assembly, id remap, same-role merge, thinking-tax); /v1/messages; anthropiccompat; 8 golden round-trips; cross-format acceptance green |
 | STEP-13 | done | see git log | progress/STEP-13.md | own circuit breaker (D23) + TTFT-guarded failover router (D11); failover only before first byte; 4xx not a breaker failure; cross-format failover; /debug/breakers; goroutine-leak checked |
-| STEP-14 | done | see git log | progress/STEP-14.md | Groq/Ollama/Gemini cited configs + chaos decorator (D17); key-env resolution + fail-fast; rate-limit header spans (V1); limits.yaml (Groq/Gemini TBD pending paste); smoke-real (not run — needs keys+Ollama). Model: llama3.2:3b |
+| STEP-14 | done | see git log | progress/STEP-14.md | Groq/Ollama/Gemini cited configs + chaos decorator (D17); key-env resolution + fail-fast; rate-limit header spans (V1); real console limits in limits.yaml (2026-12-30; list prices TBD V14); live smoke PASS — groq/ollama/failover(1). Primary openai/gpt-oss-20b, backup llama3.2:3b |
 | STEP-15 | todo | | | |
 | STEP-16 | todo | | | |
 | STEP-17 | todo | | | day-5 checkpoint; bench must run by now |
