@@ -87,6 +87,12 @@ Values above are placeholders showing types, not results.
 - Spread real runs over two days if needed. Failed requests count toward provider limits.
 - Respect `Retry-After`; never retry policy errors (401/403).
 
+### Free-tier budget findings (2026-12-30; limits in `evals/config/limits.yaml`)
+- **Groq TPM = 8000** (`openai/gpt-oss-20b`). A `full_catalog` request (all 258 tool schemas) is **≈ 42,426 estimated tokens** (chars/4 over the serialized OpenAI tool objects; docs/18) — it **cannot fit** one minute's token budget. A `per_task` k=8 request is **≈ 1,316 estimated tokens** and fits comfortably.
+- Therefore the **`full_catalog` vs Tool-RAG comparison (M2) runs on a Gemini Flash-Lite model** (`gemini-3.5-flash-lite`, TPM 250000), **not Groq**. Groq runs only small `per_task` scenarios and the real-429 / failover runs.
+- **Groq RPD = 100** caps *all* Groq calls per day on this account. The bench budget guard reads `rpd_account_cap` and per-model `rpd`/`tpm`/`rpd` from `limits.yaml` and aborts before exceeding them (not hard-coded).
+- M2's scored model (`gemini-3.5-flash-lite`) differs from the query generator (`gemini-3.8-flash`), per the §7.2 bias guard.
+
 ## 7.6 Reproducibility
 Fixed seeds; config hash in every row; result file name `<date>_<scenario>_<sha>.jsonl`; raw rows kept and only summarized by `evals/analyze.py`, which emits the README tables in Markdown with N and labels.
 

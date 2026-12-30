@@ -34,3 +34,8 @@ Run `wsl --shutdown` after editing. Check Docker Desktop → Settings → Resour
 5. **Lifecycle**: start Ollama only for real-provider steps; all other tests use mocks. Quit Ollama (tray) after a real run.
 6. **Docker**: keep postgres 512m / redis 128m; start Jaeger (profile `obs`) only to inspect traces; `make down` at every checkpoint.
 7. **smoke-real** prints a one-line resource check: model name, `ollama ps` GPU/CPU split, and `nvidia-smi` VRAM used — nothing else about the system.
+
+### Measured Ollama fit (2026-12-30, this laptop)
+- `OLLAMA_CONTEXT_LENGTH` **unset** → `llama3.2:3b` loaded at **131072** context, **18 GB, 90% CPU** (off the GPU).
+- Vars set + `ollama serve` from a shell that exports them → **2.9 GB, 26/29 layers on GPU (~80% GPU)**; only ~3.3 GB VRAM free, Ollama keeps ~1 GB headroom. Free RAM was ~2.8 GB → **keep Jaeger and other apps closed during real runs**.
+- `setx` does not change a running tray app or an open shell; export the vars in the shell that starts `ollama serve`. Full detail + the smoke resource-check thresholds (FAIL if context > 4096 or GPU < 75%; WARN 75–100%) are in docs/08 §8.4.

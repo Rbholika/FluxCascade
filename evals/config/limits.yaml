@@ -1,51 +1,69 @@
 # Real-provider free-tier limits and list prices (STEP-14, docs/08 §8.2, V2/V14).
 #
 # RULE: numbers here are COPIED FROM EACH PROVIDER'S CONSOLE, never from blogs
-# or memory. Each value carries the date it was read and "from console". Values
-# still marked TBD are pending a paste from Richa's console/AI Studio dashboard;
-# flux-bench reads this file and records which limits/prices a run used.
+# or memory. Each block carries the date it was read and "from console".
+# flux-bench reads this file: it maps limits → the request budget guard (docs/07
+# §7.5) and prices → list-price-equivalent cost. Model ids are the exact API ids
+# (Groq ids as shown in its console; Gemini ids from V2 docs/models, see notes).
 #
 # Limits: rpm = requests/min, rpd = requests/day, tpm = tokens/min (input),
-#         tpd = tokens/day. Prices are USD per 1M tokens (list-price-equivalent;
-#         we pay $0, D17). Ollama is local, so it has no rate limit or price.
+#         tpd = tokens/day. Prices (USD per 1M tokens) are list-price-equivalent;
+#         we pay $0 (D17). Ollama is local → no rate limit, no price.
 
 providers:
   groq:
     wire: openai
     base_url: https://api.groq.com/openai        # V1 https://console.groq.com/docs/openai
+    source: "console.groq.com/settings/limits"
+    read_on: 2026-12-30                            # from console
+    rpd_account_cap: 100                           # RPD caps ALL Groq calls/day on this account (budget guard reads this)
     models:
-      llama-3.3-70b-versatile:                     # tool + parallel-tool capable (V1)
-        source: "console.groq.com/settings/limits"
-        read_on: TBD                               # set to the date you copy these
-        limits:
-          rpm: TBD   # from console
-          rpd: TBD   # from console (free-tier RPD, e.g. x-ratelimit-limit-requests)
-          tpm: TBD   # from console (TPM, e.g. x-ratelimit-limit-tokens)
-          tpd: TBD   # from console if shown
-        list_price:                                # V14, STEP-16 — fill from the pricing page with date
-          source: "https://groq.com/pricing"
-          read_on: TBD
-          input_per_mtok: TBD
-          output_per_mtok: TBD
+      # llama-3.3-70b-versatile is NOT available on this account (not listed).
+      openai/gpt-oss-20b:                          # PRIMARY. tool use yes / parallel no (V1 tool-use)
+        tool_use: true
+        parallel_tool_use: false
+        limits: { rpm: 10, rpd: 100, tpm: 8000, tpd: 200000 }
+      openai/gpt-oss-120b:
+        tool_use: true
+        parallel_tool_use: false
+        limits: { rpm: 10, rpd: 100, tpm: 8000, tpd: 200000 }
+      qwen/qwen3.8-27b:                            # fallback primary if gpt-oss is unsuitable (tool use + parallel, V1)
+        tool_use: true
+        parallel_tool_use: true
+        limits: { rpm: 10, rpd: 100, tpm: 8000, tpd: 200000 }
+      allam-2-7b:
+        limits: { rpm: 10, rpd: 100, tpm: 6000, tpd: 500000 }
+    list_price:                                    # V14, STEP-16 — fill from the pricing page with date
+      source: "https://groq.com/pricing"
+      read_on: TBD
+      note: "per-model input/output USD per 1M tokens TBD (V14)"
 
   gemini:
     wire: openai                                   # OpenAI-compat endpoint (V2)
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     completions_path: /chat/completions            # V2 (no extra /v1 segment)
-    role: eval_only                                # not in the default gateway route (D17)
+    role: eval_only                                # not in the default gateway route (D17); synthetic data only
+    source: "aistudio.google.com/rate-limit"
+    read_on: 2026-12-30                            # from AI Studio dashboard
+    # Model ids verified from V2 https://aistudio.google.com/docs/models (display
+    # name -> model code); reconfirm with GET /v1beta/models if ids change.
     models:
-      gemini-flash:                                # set FLUX_EVAL_MODEL to the exact flash model you use
-        source: "aistudio.google.com/rate-limit"
-        read_on: TBD
-        limits:
-          rpm: TBD   # from AI Studio dashboard
-          rpd: TBD
-          tpm: TBD
-        list_price:
-          source: "https://ai.google.dev/pricing"
-          read_on: TBD
-          input_per_mtok: TBD
-          output_per_mtok: TBD
+      gemini-3.8-flash:                            # the query GENERATOR (docs/07 §7.2); must NOT also be the M2 scored model
+        role: query_generator
+        limits: { rpm: 5, tpm: 250000, rpd: 20 }
+      gemini-3.6-flash:
+        limits: { rpm: 5, tpm: 250000, rpd: 20 }
+      gemini-3.5-flash-lite:                       # M2 EVAL MODEL (RPD 500, differs from the generator)
+        role: m2_eval
+        limits: { rpm: 15, tpm: 250000, rpd: 500 }
+      gemini-3.1-flash-lite:                       # alternate M2 eval (also RPD 500)
+        limits: { rpm: 15, tpm: 250000, rpd: 500 }
+      gemini-2.5-flash-lite:                       # restricted to prior 2.5 users (V2); not chosen
+        limits: { rpm: 10, tpm: 250000, rpd: 20 }
+    list_price:
+      source: "https://ai.google.dev/pricing"
+      read_on: TBD
+      note: "per-model input/output USD per 1M tokens TBD (V14)"
 
   ollama:
     wire: anthropic                                # /v1/messages Anthropic-compat (V3)
@@ -53,5 +71,6 @@ providers:
     role: backup                                   # failover target (D17)
     local: true                                    # no rate limit, no price; runs on the laptop GPU
     models:
-      llama3.2:3b:                                 # V4: Q4_K_M ~2.0GB, tools, 3.21B, fits 4GB VRAM @ 4k ctx
-        notes: "token counts are approximate (V3); context capped at 4096 via OLLAMA_CONTEXT_LENGTH"
+      llama3.2:3b:                                 # BACKUP. V4: Q4_K_M ~2.0GB, tools, 3.21B, fits 4GB VRAM @ 4k ctx
+        context: 4096                              # via OLLAMA_CONTEXT_LENGTH (V3); num_ctx not supported on /v1/messages
+        notes: "token counts are approximate (V3); keep context at 4096 so it stays on the GPU"

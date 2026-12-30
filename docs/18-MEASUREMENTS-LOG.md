@@ -20,3 +20,5 @@ Cited result files live in `evals/results/published/` (tracked in git); scratch 
 | 2026-12-25 | Python env size (fastembed + FastAPI + psycopg, no PyTorch) | 222 MB | `du -sh` on a fresh venv (mentor workspace, Linux) |
 | 2026-12-30 | Retrieval service RSS after loading bge-small-en-v1.5 (ONNX, CPU) | 222.4 MiB | `psutil` at startup, logged by `retrieval.app` (Windows, native) |
 | 2026-12-30 | Catalog embedding time (258 tools, bge-small-en-v1.5, batch 64) | 3.6–3.7 s | `make seed` self-timer (local, CPU; excludes one-time model load) |
+| 2026-12-30 | full_catalog prompt size (258 tool schemas, OpenAI tools[].function) | ~42,426 estimated tokens | chars/4 (project stand-in, mock/profile.go) over compact-JSON tool objects from evals/data/{mcp_real,distractors}; 258 tools, ~164 tok/tool |
+| 2026-12-30 | per_task k=8 prompt size (8 tool schemas) | ~1,316 estimated tokens | chars/4 over 8× average tool object; vs Groq TPM 8000 → fits (full_catalog does not) |

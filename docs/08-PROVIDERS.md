@@ -41,10 +41,15 @@ Not used: OpenRouter free models (50 req/day without a purchase as of late 2026,
 |---|---|---|
 | `GROQ_API_KEY` | Groq bearer key (V1) | *(from Groq console)* |
 | `GEMINI_API_KEY` | Gemini key (eval only, V2) | *(from AI Studio)* |
-| `FLUX_PRIMARY_MODEL` | Groq model (tool-capable, V1) | `llama-3.3-70b-versatile` |
+| `FLUX_PRIMARY_MODEL` | Groq model (tool-capable, V1) | `openai/gpt-oss-20b` |
 | `FLUX_BACKUP_MODEL` | Ollama model (V4) | `llama3.2:3b` |
-| `FLUX_EVAL_MODEL` | Gemini model (V2) | a current flash model |
-| `FLUX_PROVIDERS` | ordered route; `key=` is the env-var NAME, never the secret | `name=groq,wire=openai,url=https://api.groq.com/openai,model=llama-3.3-70b-versatile,key=GROQ_API_KEY;name=ollama,wire=anthropic,url=http://localhost:11434,model=llama3.2:3b` |
+| `FLUX_EVAL_MODEL` | Gemini M2 eval model (V2) | `gemini-3.5-flash-lite` |
+| `FLUX_PROVIDERS` | ordered route; `key=` is the env-var NAME, never the secret | `name=groq,wire=openai,url=https://api.groq.com/openai,model=openai/gpt-oss-20b,key=GROQ_API_KEY;name=ollama,wire=anthropic,url=http://localhost:11434,model=llama3.2:3b` |
+
+**Model choices (2026-12-30, from console; limits in `evals/config/limits.yaml`).**
+- **Primary — Groq `openai/gpt-oss-20b`**: supports tool use (V1 tool-use table: tool use ✅, parallel ❌); `llama-3.3-70b-versatile` is **not available** on this account. Fallback `qwen/qwen3.8-27b` (tool + parallel). **gpt-oss reasoning** is returned in a separate `choices[0].message.reasoning` field (V1 `/docs/reasoning`); our OpenAI decoder's `Delta`/`ChatMessage` have no reasoning field, so reasoning is structurally dropped from client output and never re-sent upstream on failover — no special code. Counting it as dropped-reasoning tax is **deferred**: the streaming reasoning delta field is undocumented (V1), and we do not code against unverified fields.
+- **Backup — Ollama `llama3.2:3b`** (Anthropic wire, context 4096).
+- **M2 eval — Gemini `gemini-3.5-flash-lite`** (RPD 500): it must differ from the query generator `gemini-3.8-flash` (docs/07 §7.2 bias guard). Alternate: `gemini-3.1-flash-lite`.
 | `FLUX_CHAOS` | fault injection per provider (STEP-14) | `groq:p429=1,retry_after_s=1` |
 | `FLUX_CHAOS_SEED` | deterministic fault RNG seed | `42` |
 
@@ -66,4 +71,15 @@ setx OLLAMA_NUM_PARALLEL 1           # one request at a time (concurrency 1)
 setx OLLAMA_KEEP_ALIVE 2m            # unload from the GPU after 2 min idle
 setx OLLAMA_CONTEXT_LENGTH 4096      # cap context so it stays on the GPU
 ```
-(Close and reopen the terminal / restart the Ollama tray app for `setx` to take effect.) Verify 100% GPU after a call with `ollama ps`.
+(Close and reopen the terminal / restart the Ollama tray app for `setx` to take effect.) Verify GPU share after a call with `ollama ps`.
+
+### Empirical fit on the 4 GB-VRAM laptop (measured 2026-12-30)
+- With `OLLAMA_CONTEXT_LENGTH` **unset**, the tray app loaded `llama3.2:3b` at **131072** context → **18 GB**, **90% CPU** (does not fit the GPU).
+- With `OLLAMA_CONTEXT_LENGTH=4096` + `OLLAMA_KEEP_ALIVE=2m` + `OLLAMA_MAX_LOADED_MODELS=1` + `OLLAMA_NUM_PARALLEL=1`, started with `ollama serve` **from a shell that has the vars exported**, it loads at **2.9 GB, 26/29 layers on GPU (~80% GPU)** — only ~3.3 GB VRAM is free and Ollama keeps ~1 GB headroom. Free system RAM was ~2.8 GB, so **close Jaeger and other apps** during real runs.
+- `setx` writes the user environment but does **not** affect an already-running tray app or an open shell; export the vars in the shell you launch `ollama serve` from (or restart the app after `setx` and reopen the terminal).
+
+### smoke-real resource-check thresholds
+`make smoke-real` reads `ollama ps` and reports:
+- **FAIL** if the loaded context > 4096, or the GPU share < 75%.
+- **WARN** if the GPU share is ≥ 75% but < 100% (expected here: ~80%).
+- **OK** at 100% GPU and context ≤ 4096.

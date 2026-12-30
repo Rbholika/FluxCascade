@@ -62,13 +62,34 @@ hit "Groq (primary)"        "${GW_GROQ}"
 hit "Ollama (primary)"      "${GW_OLLAMA}"
 hit "Failover Groq->Ollama" "${GW_FAILOVER}"
 
-# One-line resource check (model + GPU/CPU split + VRAM used). Best-effort.
+# One-line resource check (model + GPU/CPU split + VRAM used) with a verdict:
+#   FAIL  context > 4096  OR  GPU share < 75%
+#   WARN  75% <= GPU share < 100%   (expected on the 4 GB laptop: ~80%)
+#   OK    GPU share == 100% and context <= 4096
 echo "=== resource check ==="
 echo "backup model: ${BACKUP_MODEL}"
 if command -v ollama >/dev/null 2>&1; then
-  ollama ps || true
+  PS="$(ollama ps 2>/dev/null || true)"
+  echo "${PS}"
+  LINE="$(echo "${PS}" | grep -iF "${BACKUP_MODEL}" | head -1 || true)"
+  if [[ -z "${LINE}" ]]; then
+    echo "resource check: UNKNOWN (model not shown by 'ollama ps' — is it loaded?)"
+  else
+    # GPU share: "NN%/MM% CPU/GPU" -> MM; "NN% GPU" -> NN; "NN% CPU" only -> 0.
+    gpu=""
+    if [[ "${LINE}" =~ [0-9]+%/([0-9]+)%[[:space:]]+CPU/GPU ]]; then gpu="${BASH_REMATCH[1]}"
+    elif [[ "${LINE}" =~ ([0-9]+)%[[:space:]]+GPU ]]; then gpu="${BASH_REMATCH[1]}"
+    elif [[ "${LINE}" =~ [0-9]+%[[:space:]]+CPU ]]; then gpu="0"; fi
+    # Context: a standalone 3-6 digit integer (CONTEXT column; not the GB size).
+    ctx="$(echo "${LINE}" | grep -oE '(^|[[:space:]])[0-9]{3,6}([[:space:]]|$)' | tr -d ' ' | tail -1 || true)"
+    verdict="OK"
+    [[ -n "${gpu}" && "${gpu}" -lt 100 ]] && verdict="WARN"
+    [[ -n "${gpu}" && "${gpu}" -lt 75 ]] && verdict="FAIL(GPU<75%)"
+    [[ -n "${ctx}" && "${ctx}" -gt 4096 ]] && verdict="FAIL(context>${ctx})"
+    echo "resource check: ${verdict}  (GPU share: ${gpu:-?}%, context: ${ctx:-?})"
+  fi
 else
-  echo "(ollama CLI not found; skipping 'ollama ps')"
+  echo "(ollama CLI not found; skipping 'ollama ps' — resource check UNKNOWN)"
 fi
 if command -v nvidia-smi >/dev/null 2>&1; then
   echo -n "VRAM used (MiB): "
