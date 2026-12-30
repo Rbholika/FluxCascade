@@ -25,10 +25,23 @@ type APIKey struct {
 // or "anthropic" (also Ollama); URL is the base URL; Model is the wire model
 // name sent upstream.
 type ProviderSpec struct {
-	Name  string
-	Wire  string
-	URL   string
-	Model string
+	Name   string
+	Wire   string
+	URL    string
+	Model  string
+	KeyEnv string // name of the env var holding this provider's API key (empty for keyless, e.g. the mock or local Ollama)
+	Path   string // optional completions path override (openai wire only); Gemini needs /chat/completions (V2)
+}
+
+// ChaosProfile is a fault-injection profile applied to one provider (STEP-14,
+// D11 chaos). All probabilities are in [0,1]. Window>0 limits injection to the
+// first Window calls (a fault "storm" window); 0 means always eligible.
+type ChaosProfile struct {
+	P429          float64
+	RetryAfterS   int
+	ExtraTTFTMs   int
+	PMidstreamCut float64
+	Window        int
 }
 
 // Config is the fully-validated gateway configuration.
@@ -62,6 +75,10 @@ type Config struct {
 	TTFTSLA         time.Duration // FLUX_TTFT_SLA_MS: first-event deadline per upstream; 0 disables
 	BreakerFailures int           // FLUX_BREAKER_FAILURES: consecutive failures that trip a breaker
 	BreakerCooldown time.Duration // FLUX_BREAKER_COOLDOWN_MS: how long a tripped breaker stays open
+
+	// Chaos (STEP-14). Keyed by provider name. Nil/empty means no fault injection.
+	Chaos     map[string]ChaosProfile // FLUX_CHAOS
+	ChaosSeed int64                   // FLUX_CHAOS_SEED (deterministic fault injection)
 }
 
 // validStrategies / validModes gate the two config enums so a typo fails fast at
@@ -160,6 +177,19 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("FLUX_BREAKER_FAILURES: want a positive integer, got %q", v)
 		}
 		c.BreakerFailures = n
+	}
+
+	chaos, err := parseChaos(os.Getenv("FLUX_CHAOS"))
+	if err != nil {
+		return nil, fmt.Errorf("FLUX_CHAOS: %w", err)
+	}
+	c.Chaos = chaos
+	if v := os.Getenv("FLUX_CHAOS_SEED"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("FLUX_CHAOS_SEED: want an integer, got %q", v)
+		}
+		c.ChaosSeed = n
 	}
 
 	for _, d := range []struct {
@@ -310,9 +340,10 @@ func parseAPIKeys(s string) ([]APIKey, error) {
 }
 
 // parseProviders parses FLUX_PROVIDERS: providers separated by ';', each a set
-// of key=value pairs separated by ','. Keys: name, wire, url, model. Example:
+// of key=value pairs separated by ','. Keys: name, wire, url, model, key
+// (the name of the env var holding the API key, never the key itself). Example:
 //
-//	name=mock-openai,wire=openai,url=http://127.0.0.1:8081,model=mock
+//	name=groq,wire=openai,url=https://api.groq.com/openai,model=llama-3.3-70b-versatile,key=GROQ_API_KEY;name=ollama,wire=anthropic,url=http://localhost:11434,model=llama3.2:3b
 //
 // Empty input yields the default single mock-openai provider so a fresh clone
 // works with `make run-mock` + `make run-gw`.
@@ -346,6 +377,11 @@ func parseProviders(s string) ([]ProviderSpec, error) {
 				p.URL = strings.TrimSpace(v)
 			case "model":
 				p.Model = strings.TrimSpace(v)
+			case "key":
+				// The env var NAME only (e.g. GROQ_API_KEY); the secret is never in config.
+				p.KeyEnv = strings.TrimSpace(v)
+			case "path":
+				p.Path = strings.TrimSpace(v)
 			default:
 				return nil, fmt.Errorf("provider %d: unknown key %q", n+1, k)
 			}
@@ -359,6 +395,88 @@ func parseProviders(s string) ([]ProviderSpec, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// parseChaos parses FLUX_CHAOS: providers separated by ';', each
+// "name:field=value,field=value". Fields: p429, retry_after_s, extra_ttft_ms,
+// p_midstream_cut, window. Example:
+//
+//	groq:p429=1,retry_after_s=2;ollama:p_midstream_cut=0.5
+//
+// Empty input yields a nil map (no chaos).
+func parseChaos(s string) (map[string]ChaosProfile, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	out := map[string]ChaosProfile{}
+	for _, entry := range strings.Split(s, ";") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		name, rest, ok := strings.Cut(entry, ":")
+		name = strings.TrimSpace(name)
+		if !ok || name == "" {
+			return nil, fmt.Errorf("entry %q must be name:field=value,...", entry)
+		}
+		var p ChaosProfile
+		for _, kv := range strings.Split(rest, ",") {
+			kv = strings.TrimSpace(kv)
+			if kv == "" {
+				continue
+			}
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return nil, fmt.Errorf("%s: %q is not field=value", name, kv)
+			}
+			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			switch k {
+			case "p429":
+				f, err := parseProb(v)
+				if err != nil {
+					return nil, fmt.Errorf("%s.p429: %w", name, err)
+				}
+				p.P429 = f
+			case "p_midstream_cut":
+				f, err := parseProb(v)
+				if err != nil {
+					return nil, fmt.Errorf("%s.p_midstream_cut: %w", name, err)
+				}
+				p.PMidstreamCut = f
+			case "retry_after_s":
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("%s.retry_after_s: want a non-negative integer, got %q", name, v)
+				}
+				p.RetryAfterS = n
+			case "extra_ttft_ms":
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("%s.extra_ttft_ms: want a non-negative integer, got %q", name, v)
+				}
+				p.ExtraTTFTMs = n
+			case "window":
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("%s.window: want a non-negative integer, got %q", name, v)
+				}
+				p.Window = n
+			default:
+				return nil, fmt.Errorf("%s: unknown field %q", name, k)
+			}
+		}
+		out[name] = p
+	}
+	return out, nil
+}
+
+func parseProb(v string) (float64, error) {
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 || f > 1 {
+		return 0, fmt.Errorf("want a probability in [0,1], got %q", v)
+	}
+	return f, nil
 }
 
 func getenv(k, def string) string {

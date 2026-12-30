@@ -1,0 +1,57 @@
+# Real-provider free-tier limits and list prices (STEP-14, docs/08 §8.2, V2/V14).
+#
+# RULE: numbers here are COPIED FROM EACH PROVIDER'S CONSOLE, never from blogs
+# or memory. Each value carries the date it was read and "from console". Values
+# still marked TBD are pending a paste from Richa's console/AI Studio dashboard;
+# flux-bench reads this file and records which limits/prices a run used.
+#
+# Limits: rpm = requests/min, rpd = requests/day, tpm = tokens/min (input),
+#         tpd = tokens/day. Prices are USD per 1M tokens (list-price-equivalent;
+#         we pay $0, D17). Ollama is local, so it has no rate limit or price.
+
+providers:
+  groq:
+    wire: openai
+    base_url: https://api.groq.com/openai        # V1 https://console.groq.com/docs/openai
+    models:
+      llama-3.3-70b-versatile:                     # tool + parallel-tool capable (V1)
+        source: "console.groq.com/settings/limits"
+        read_on: TBD                               # set to the date you copy these
+        limits:
+          rpm: TBD   # from console
+          rpd: TBD   # from console (free-tier RPD, e.g. x-ratelimit-limit-requests)
+          tpm: TBD   # from console (TPM, e.g. x-ratelimit-limit-tokens)
+          tpd: TBD   # from console if shown
+        list_price:                                # V14, STEP-16 — fill from the pricing page with date
+          source: "https://groq.com/pricing"
+          read_on: TBD
+          input_per_mtok: TBD
+          output_per_mtok: TBD
+
+  gemini:
+    wire: openai                                   # OpenAI-compat endpoint (V2)
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    completions_path: /chat/completions            # V2 (no extra /v1 segment)
+    role: eval_only                                # not in the default gateway route (D17)
+    models:
+      gemini-flash:                                # set FLUX_EVAL_MODEL to the exact flash model you use
+        source: "aistudio.google.com/rate-limit"
+        read_on: TBD
+        limits:
+          rpm: TBD   # from AI Studio dashboard
+          rpd: TBD
+          tpm: TBD
+        list_price:
+          source: "https://ai.google.dev/pricing"
+          read_on: TBD
+          input_per_mtok: TBD
+          output_per_mtok: TBD
+
+  ollama:
+    wire: anthropic                                # /v1/messages Anthropic-compat (V3)
+    base_url: http://localhost:11434
+    role: backup                                   # failover target (D17)
+    local: true                                    # no rate limit, no price; runs on the laptop GPU
+    models:
+      llama3.2:3b:                                 # V4: Q4_K_M ~2.0GB, tools, 3.21B, fits 4GB VRAM @ 4k ctx
+        notes: "token counts are approximate (V3); context capped at 4096 via OLLAMA_CONTEXT_LENGTH"

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/chaos"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/compiler"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/deref"
@@ -134,16 +135,40 @@ func main() {
 func buildRouter(cfg *config.Config) (*router.Router, error) {
 	var ps []provider.Provider
 	for _, spec := range cfg.Providers {
+		// Resolve the API key from its env var NAME. A routed provider that
+		// declares a key env but has it unset is a fatal misconfiguration — fail
+		// fast so we never silently send keyless requests to a real provider.
+		var key string
+		if spec.KeyEnv != "" {
+			key = os.Getenv(spec.KeyEnv)
+			if key == "" {
+				return nil, fmt.Errorf("provider %q: %s is not set", spec.Name, spec.KeyEnv)
+			}
+		}
+
+		var p provider.Provider
 		switch spec.Wire {
 		case "openai":
-			// Real Groq key would come from the environment later; the mock
-			// needs none.
-			ps = append(ps, openaicompat.New(spec.Name, spec.URL, spec.Model, "", &http.Client{Transport: otelTransport()}))
+			// spec.Path lets Gemini use /chat/completions (V2); Groq/mock use the default.
+			p = openaicompat.NewWithPath(spec.Name, spec.URL, spec.Model, key, spec.Path, &http.Client{Transport: otelTransport()})
 		case "anthropic":
-			ps = append(ps, anthropiccompat.New(spec.Name, spec.URL, spec.Model, "", 0, &http.Client{Transport: otelTransport()}))
+			p = anthropiccompat.New(spec.Name, spec.URL, spec.Model, key, 0, &http.Client{Transport: otelTransport()})
 		default:
 			return nil, fmt.Errorf("provider %q: wire %q not supported", spec.Name, spec.Wire)
 		}
+
+		// Chaos is a decorator: wrap the provider so faults ride the exact same
+		// request path (D11). Seeded for reproducibility.
+		if prof, ok := cfg.Chaos[spec.Name]; ok {
+			p = chaos.New(p, chaos.Profile{
+				P429:          prof.P429,
+				RetryAfterS:   prof.RetryAfterS,
+				ExtraTTFTMs:   prof.ExtraTTFTMs,
+				PMidstreamCut: prof.PMidstreamCut,
+				Window:        prof.Window,
+			}, cfg.ChaosSeed)
+		}
+		ps = append(ps, p)
 	}
 	if len(ps) == 0 {
 		return nil, fmt.Errorf("no providers configured")

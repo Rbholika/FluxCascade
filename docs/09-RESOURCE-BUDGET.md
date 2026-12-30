@@ -25,3 +25,12 @@ processors=4
 networkingMode=mirrored   # lets WSL reach Windows Ollama on localhost:11434
 ```
 Run `wsl --shutdown` after editing. Check Docker Desktop → Settings → Resources too.
+
+## Ollama guardrails (STEP-14 — laptop: 16 GB RAM, 4 GB VRAM, RTX 3050 Laptop)
+1. **Model**: smallest reliably tool-capable model, ~1–3B params, 4-bit quant, never above 4B; must fit 4 GB VRAM with headroom (target ≤ 3 GB used). Chosen default: `llama3.2:3b` (Q4_K_M, ~2.0 GB, tools, no thinking mode). Smaller alternative: `qwen3:1.7b` (~1.4 GB, but defaults to a thinking mode). Verify 100% GPU with `ollama ps` after a call (V4).
+2. **Context**: capped at 4096 via `OLLAMA_CONTEXT_LENGTH` (its default). Per-request `num_ctx` is not supported on `/v1/messages` (V3).
+3. **Ollama server**: `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_KEEP_ALIVE=2m` (names verified in V3 FAQ; `setx` commands in docs/08 §8.4).
+4. **Concurrency**: Ollama runs use concurrency 1; real Groq/Gemini runs use at most 2.
+5. **Lifecycle**: start Ollama only for real-provider steps; all other tests use mocks. Quit Ollama (tray) after a real run.
+6. **Docker**: keep postgres 512m / redis 128m; start Jaeger (profile `obs`) only to inspect traces; `make down` at every checkpoint.
+7. **smoke-real** prints a one-line resource check: model name, `ollama ps` GPU/CPU split, and `nvidia-smi` VRAM used — nothing else about the system.

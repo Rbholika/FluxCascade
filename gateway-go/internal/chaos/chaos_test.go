@@ -1,0 +1,107 @@
+package chaos
+
+import (
+	"context"
+	"errors"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
+)
+
+type fakeStream struct {
+	evs []canonical.Event
+	i   int
+}
+
+func (s *fakeStream) Next(context.Context) (canonical.Event, error) {
+	if s.i < len(s.evs) {
+		ev := s.evs[s.i]
+		s.i++
+		return ev, nil
+	}
+	return canonical.Event{}, io.EOF
+}
+func (s *fakeStream) Close() error { return nil }
+
+type fakeProvider struct{ calls int }
+
+func (p *fakeProvider) Name() string               { return "inner" }
+func (p *fakeProvider) Wire() canonical.WireFormat { return canonical.WireOpenAI }
+func (p *fakeProvider) Stream(context.Context, *canonical.Request) (provider.EventStream, error) {
+	p.calls++
+	return &fakeStream{evs: []canonical.Event{{Type: canonical.EventTextDelta, Text: "ok"}}}, nil
+}
+
+func TestDeterministicWithSameSeed(t *testing.T) {
+	prof := Profile{P429: 0.5, PMidstreamCut: 0.3}
+	runSeq := func() []bool {
+		c := New(&fakeProvider{}, prof, 42)
+		var got []bool
+		for i := 0; i < 20; i++ {
+			_, err := c.Stream(context.Background(), &canonical.Request{})
+			got = append(got, errors.Is(err, provider.ErrRateLimited))
+		}
+		return got
+	}
+	a, b := runSeq(), runSeq()
+	for i := range a {
+		if a[i] != b[i] {
+			t.Fatalf("same seed produced different fault sequences at %d", i)
+		}
+	}
+}
+
+func TestInject429(t *testing.T) {
+	c := New(&fakeProvider{}, Profile{P429: 1, RetryAfterS: 3}, 1)
+	_, err := c.Stream(context.Background(), &canonical.Request{})
+	var rl *provider.RateLimitError
+	if !errors.As(err, &rl) {
+		t.Fatalf("want a RateLimitError, got %v", err)
+	}
+	if rl.RetryAfter != 3*time.Second {
+		t.Fatalf("retry-after = %v, want 3s", rl.RetryAfter)
+	}
+}
+
+func TestExtraTTFTRespectsCancel(t *testing.T) {
+	c := New(&fakeProvider{}, Profile{ExtraTTFTMs: 10_000}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // already cancelled: must not sleep 10s
+	start := time.Now()
+	_, err := c.Stream(ctx, &canonical.Request{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("extra-TTFT delay ignored cancellation")
+	}
+}
+
+func TestMidstreamCut(t *testing.T) {
+	c := New(&fakeProvider{}, Profile{PMidstreamCut: 1}, 1)
+	es, err := c.Stream(context.Background(), &canonical.Request{})
+	if err != nil {
+		t.Fatalf("stream should open, got %v", err)
+	}
+	// First event forwarded, then an upstream error mid-stream (no failover).
+	if ev, err := es.Next(context.Background()); err != nil || ev.Text != "ok" {
+		t.Fatalf("first event: %+v %v", ev, err)
+	}
+	if _, err := es.Next(context.Background()); !errors.Is(err, provider.ErrUpstream) {
+		t.Fatalf("want ErrUpstream mid-stream, got %v", err)
+	}
+}
+
+func TestWindowLimitsInjection(t *testing.T) {
+	// window=1: only the first call injects, later calls pass through clean.
+	c := New(&fakeProvider{}, Profile{P429: 1, Window: 1}, 1)
+	if _, err := c.Stream(context.Background(), &canonical.Request{}); !errors.Is(err, provider.ErrRateLimited) {
+		t.Fatalf("first call should inject 429, got %v", err)
+	}
+	if _, err := c.Stream(context.Background(), &canonical.Request{}); err != nil {
+		t.Fatalf("second call should pass through after the window, got %v", err)
+	}
+}

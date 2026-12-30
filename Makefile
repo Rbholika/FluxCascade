@@ -104,8 +104,8 @@ run-ret: ## run retrieval service natively (STEP-07)
 test-int: ## integration tests needing live infra (make up): Redis store, etc.
 	cd gateway-go && go test $(GORACE) -tags=integration ./...
 
-smoke-real: ## budget-guarded real-provider smoke (STEP-14)
-	@echo "not yet: defined in STEP-14"
+smoke-real: ## real-provider smoke: Groq, Ollama + forced failover (STEP-14; needs FLUX_SMOKE_REAL=1)
+	bash scripts/smoke_real.sh
 
 bench: ## flux-bench harness (STEP-16)
 	@echo "not yet: defined in STEP-16"

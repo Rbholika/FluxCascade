@@ -104,3 +104,48 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestParseProvidersKeyAndPath(t *testing.T) {
+	ps, err := parseProviders("name=groq,wire=openai,url=https://api.groq.com/openai,model=llama-3.3-70b-versatile,key=GROQ_API_KEY;name=gemini,wire=openai,url=https://x/v1beta/openai,path=/chat/completions,key=GEMINI_API_KEY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ps) != 2 {
+		t.Fatalf("want 2 providers, got %d", len(ps))
+	}
+	if ps[0].KeyEnv != "GROQ_API_KEY" || ps[0].Path != "" {
+		t.Fatalf("groq spec wrong: %+v", ps[0])
+	}
+	if ps[1].Path != "/chat/completions" || ps[1].KeyEnv != "GEMINI_API_KEY" {
+		t.Fatalf("gemini spec wrong: %+v", ps[1])
+	}
+}
+
+func TestParseChaos(t *testing.T) {
+	m, err := parseChaos("groq:p429=1,retry_after_s=2,window=3;ollama:p_midstream_cut=0.5,extra_ttft_ms=100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m["groq"].P429 != 1 || m["groq"].RetryAfterS != 2 || m["groq"].Window != 3 {
+		t.Fatalf("groq chaos wrong: %+v", m["groq"])
+	}
+	if m["ollama"].PMidstreamCut != 0.5 || m["ollama"].ExtraTTFTMs != 100 {
+		t.Fatalf("ollama chaos wrong: %+v", m["ollama"])
+	}
+}
+
+func TestParseChaosRejectsBadProbability(t *testing.T) {
+	if _, err := parseChaos("groq:p429=2"); err == nil {
+		t.Fatal("p429=2 should be rejected (out of [0,1])")
+	}
+	if _, err := parseChaos("groq:unknown=1"); err == nil {
+		t.Fatal("unknown field should be rejected")
+	}
+}
+
+func TestParseChaosEmpty(t *testing.T) {
+	m, err := parseChaos("")
+	if err != nil || m != nil {
+		t.Fatalf("empty chaos should be nil map, got %v %v", m, err)
+	}
+}
