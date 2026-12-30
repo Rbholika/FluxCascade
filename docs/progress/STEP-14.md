@@ -1,6 +1,18 @@
-# STEP 14: Real providers (Groq, Ollama, Gemini) + chaos decorator
+# STEP 14: Real providers (Groq, Ollama, Gemini) + chaos decorator — ✅ ACCEPTANCE COMPLETE
 
-**HUMAN CHECKPOINT step.** Richa supplied: 16 GB RAM, 4 GB VRAM (RTX 3050 Laptop) + Ollama guardrails. Groq/Gemini console limits are still **pending a paste** (limits.yaml marks them TBD). **No real-provider calls were made** — `smoke-real` is built and its dry-run count reported; Richa runs it with keys + Ollama.
+**HUMAN CHECKPOINT step.** Richa supplied: 16 GB RAM, 4 GB VRAM (RTX 3050 Laptop) + Ollama guardrails, then the real Groq/Gemini console limits (in `limits.yaml`, from console 2026-12-30) and ran the live smoke (2026-12-31). All acceptance criteria now pass against real providers.
+
+## Live smoke result — PASS (2026-12-31, synthetic prompts only, dry-run count 3)
+| Scenario | X-Flux-Provider | X-Flux-Failover | X-Flux-Attempts |
+|---|---|---|---|
+| Groq primary (`:8080`) | `groq` | 0 | `groq:ok` |
+| Ollama primary (`:8081`) | `ollama` | 0 | `ollama:ok` |
+| Forced failover (`:8082`, chaos `groq:p429=1`) | `ollama` | **1** | `groq:429,ollama:ok` |
+
+- `X-Flux-Prefix-Hash = fec1f209f5cf` identical across all three (per_task, 9 tools sent) — the compiler's stable prefix survives a cross-format (OpenAI→Anthropic) failover.
+- **Resource check: WARN** — 80% GPU (26/29 layers), context 4096, 2.9 GB loaded, VRAM 3825 MiB. Expected on the 4 GB laptop (WARN band 75–100%); `llama3.2:3b` 100% GPU is not reachable with only ~3.3 GB free.
+- **Backup prompt-cache finding:** the failover call hit Ollama's llama.cpp prompt cache (`f_sim 1.000`, 1094/1095 cached, prompt-eval **36 ms** warm vs **732 ms** cold) because the `:8081` call just before it shared the prefix. Recorded as **D27**: flux-bench failover-tax runs must control the backup's cache state (cold vs warm) and report both separately.
+- **OTLP export errors** in the gateway logs were only because the `obs` profile (Jaeger) was down — not a defect. Follow-up fixed: `OTEL_EXPORTER_OTLP_ENDPOINT` with a `localhost` host resolved to `::1` on Windows while Jaeger binds IPv4; `telemetry.Init` now normalizes a loopback host to `127.0.0.1` (helper `loopbackToIPv4`, unit-tested).
 
 ## VERIFIED (V1–V4, cited in code)
 - **V1 Groq** (console.groq.com/docs/{rate-limits,tool-use,openai}): base URL `https://api.groq.com/openai/v1`; 429 + `retry-after` (seconds); headers `x-ratelimit-{limit,remaining,reset}-{requests,tokens}`; all models support tool use → primary `llama-3.3-70b-versatile`.
@@ -30,18 +42,20 @@ cmd/gateway: routed provider with an unset key env → startup error naming the 
   set-key providers build.
 scripts/smoke_real.sh: `bash -n` clean. limits.yaml: parses.
 ```
-Acceptance criteria needing live providers (Groq response, Ollama response, failover with
-`X-Flux-Provider: ollama` + `X-Flux-Failover: 1`) run via `make smoke-real` on Richa's machine —
-**not run here** (no keys, no Ollama; checkpoint).
+Acceptance criteria needing live providers — **PASS** via `make smoke-real` on Richa's machine
+(2026-12-31): Groq response, Ollama response, and failover with `X-Flux-Provider: ollama` +
+`X-Flux-Failover: 1` (see the live-smoke table at the top). Console limits are now recorded in
+`limits.yaml` (from console, 2026-12-30). Also verified later: `telemetry.loopbackToIPv4` unit test.
 
 ## Defend-it
 - *Decorator for chaos, not mocks?* Faults wrap a real provider, so the real-provider run exercises the exact production failover path; chaos is just another `Provider`.
 - *Limits/prices in a dated file?* Free-tier limits and prices change; the bench records which values a run used. We never invent them.
 - *Ollama as the Anthropic-format backup?* Free, local, and a second wire format — so the transpiler does real work on failover.
 
-## Blocked / pending from Richa
-- Paste Groq console limits (rpm/rpd/tpm) and Gemini AI Studio limits → fill `limits.yaml` TBDs with the date.
-- `ollama pull llama3.2:3b` (or `qwen3:1.7b`), set the `setx` server vars, then `FLUX_SMOKE_REAL=1 make smoke-real`.
+## Done / remaining
+- ✅ Console limits recorded (`limits.yaml`, from console 2026-12-30): Groq free tier (gpt-oss-20b/120b, qwen3.8-27b TPM 8000, RPD 100; llama-3.3-70b unavailable); Gemini flash/flash-lite ids + limits.
+- ✅ Live smoke PASS (Groq, Ollama, forced failover); resource check WARN (expected).
+- Remaining (not STEP-14 blockers): list prices in `limits.yaml` are `TBD (V14, STEP-16)`; flux-bench wiring of the RPD/TPM budget guard lands with STEP-16.
 
 ## Numbers produced
-None. All measurement numbers remain `TBD (flux-bench)` until STEP-16/17.
+Environment facts in docs/18 (estimated tokens: full_catalog ≈ 42,426 vs per_task k=8 ≈ 1,316). All M-series measurement numbers remain `TBD (flux-bench)` until STEP-16/17. The smoke's timing figures (warm 36 ms vs cold 732 ms backup prompt-eval) are a single-run observation behind D27, not a published benchmark number.

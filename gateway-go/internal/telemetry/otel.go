@@ -11,6 +11,7 @@ package telemetry
 
 import (
 	"context"
+	"net/url"
 	"os"
 
 	"go.opentelemetry.io/otel"
@@ -35,8 +36,17 @@ func Init(ctx context.Context) (shutdown func(context.Context) error, err error)
 		propagation.TraceContext{}, propagation.Baggage{},
 	))
 
-	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" {
+	ep := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	if ep == "" {
 		return func(context.Context) error { return nil }, nil
+	}
+
+	// On Windows "localhost" resolves to ::1 first, but a local Jaeger binds
+	// IPv4 (127.0.0.1:4318), so spans silently fail to export. Normalize a
+	// loopback host to 127.0.0.1 before otlptracehttp.New reads the env; this is
+	// a no-op for any non-localhost endpoint. (Observed in the STEP-14 real run.)
+	if n := loopbackToIPv4(ep); n != ep {
+		_ = os.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", n)
 	}
 
 	// otlptracehttp.New reads OTEL_EXPORTER_OTLP_ENDPOINT; an http:// scheme in
@@ -62,6 +72,22 @@ func Init(ctx context.Context) (shutdown func(context.Context) error, err error)
 	)
 	otel.SetTracerProvider(tp)
 	return tp.Shutdown, nil
+}
+
+// loopbackToIPv4 rewrites a "localhost" host in an OTLP endpoint URL to
+// 127.0.0.1, preserving scheme, port and path. Any other host (or an
+// unparseable value) is returned unchanged.
+func loopbackToIPv4(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() != "localhost" {
+		return endpoint
+	}
+	host := "127.0.0.1"
+	if p := u.Port(); p != "" {
+		host += ":" + p
+	}
+	u.Host = host
+	return u.String()
 }
 
 // Tracer returns the gateway's named tracer.
