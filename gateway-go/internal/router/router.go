@@ -1,9 +1,10 @@
-// Package router picks an upstream and streams from it. This is the STEP-04
-// single-provider stub: no breaker, no failover yet (those land in STEP-13),
-// but it already establishes the two things D11 depends on — a per-attempt span
-// and the rule that the caller only commits to a provider AFTER its first event
-// has arrived. The router reads that first event here (the TTFT point) and
-// replays it through the returned stream.
+// Package router picks an upstream and streams from it, failing over before the
+// first forwarded byte (D11) and guarding each provider with its own circuit
+// breaker (D23). The resilience core: it tries candidates in priority order,
+// skips tripped breakers, enforces a TTFT SLA, and commits to a provider only
+// once that provider has produced its first event — the point of no return for
+// that upstream call. See docs/03 §3.6. The pattern (first-event race +
+// context cancel) is the one proven in spikes/ttft/main.go.
 package router
 
 import (
@@ -14,86 +15,234 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/breaker"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
 )
 
-// Candidate pairs a provider with (later) its breaker.
+// errTTFT marks a provider that didn't produce its first event within the SLA.
+var errTTFT = errors.New("ttft sla exceeded")
+
+// ErrAllProvidersFailed is returned when every candidate failed or was skipped.
+var ErrAllProvidersFailed = errors.New("all providers failed")
+
+// Candidate is one upstream and its breaker.
 type Candidate struct {
 	Provider provider.Provider
+	Breaker  *breaker.Breaker
+	name     string
 }
 
-// Router routes a request to a candidate provider.
+// Options configure the router's resilience knobs. Zero values give sensible
+// defaults; a zero TTFTSLA disables the first-event timeout (wait on ctx only).
+type Options struct {
+	TTFTSLA         time.Duration
+	BreakerFailures int
+	BreakerCooldown time.Duration
+	Clock           breaker.Clock
+}
+
+// Router routes a request to a candidate provider, in priority order.
 type Router struct {
 	candidates []Candidate
+	ttftSLA    time.Duration
 }
 
-// New builds a router over the given providers, in priority order.
+// New builds a router over the given providers in priority order, with default
+// breaker settings and no TTFT timeout (used by tests and simple wiring).
 func New(providers ...provider.Provider) *Router {
+	return NewWithOptions(Options{}, providers...)
+}
+
+// NewWithOptions builds a router with explicit resilience settings. Each
+// provider gets its own breaker.
+func NewWithOptions(opts Options, providers ...provider.Provider) *Router {
+	failures := opts.BreakerFailures
+	if failures < 1 {
+		failures = 5
+	}
+	cooldown := opts.BreakerCooldown
+	if cooldown <= 0 {
+		cooldown = 10 * time.Second
+	}
 	cs := make([]Candidate, len(providers))
 	for i, p := range providers {
-		cs[i] = Candidate{Provider: p}
+		cs[i] = Candidate{Provider: p, name: p.Name(), Breaker: breaker.New(failures, cooldown, opts.Clock)}
 	}
-	return &Router{candidates: cs}
+	return &Router{candidates: cs, ttftSLA: opts.TTFTSLA}
 }
 
 // Result is the routing outcome surfaced to the HTTP layer as X-Flux-* headers.
 type Result struct {
 	Provider string // provider that served the first event
-	Failover int    // 0 for now; >0 once failover exists
-	Attempts string // e.g. "mock-openai:ok"
+	Failover int    // number of prior attempts that failed or were skipped
+	Attempts string // e.g. "mock-openai:ttft_timeout,mock-anthropic:ok"
 }
 
-// Route streams from the first candidate. On success it returns a stream whose
-// first Next replays the already-read first event. On failure (before any
-// event) it returns an error — the point where failover will hook in later.
+// Snapshots returns each provider's breaker state (for GET /debug/breakers).
+func (r *Router) Snapshots() map[string]breaker.Snapshot {
+	out := make(map[string]breaker.Snapshot, len(r.candidates))
+	for _, c := range r.candidates {
+		out[c.name] = c.Breaker.Snapshot()
+	}
+	return out
+}
+
+// Route tries candidates until one produces its first event, then returns a
+// stream whose first Next replays that event. Failover only happens before any
+// event is forwarded (D11). In a deref loop each hop calls Route again, so a
+// later hop is a fresh upstream call that may itself fail over even though the
+// client already has bytes — text is never duplicated because each hop is a new
+// upstream turn (§3.6 note).
 func (r *Router) Route(ctx context.Context, req *canonical.Request) (provider.EventStream, Result, error) {
 	if len(r.candidates) == 0 {
 		return nil, Result{}, errors.New("router: no providers configured")
 	}
-	cand := r.candidates[0]
-	name := cand.Provider.Name()
+	var attempts []string
 
-	_, span := telemetry.Tracer().Start(ctx, "router.attempt")
-	span.SetAttributes(attribute.String("flux.provider", name))
-	start := time.Now()
+	for _, cand := range r.candidates {
+		if !cand.Breaker.Allow() {
+			attempts = append(attempts, cand.name+":breaker_open")
+			_, span := telemetry.Tracer().Start(ctx, "router.attempt")
+			span.SetAttributes(attribute.String("flux.provider", cand.name), attribute.String("flux.outcome", "breaker_open"))
+			span.End()
+			continue
+		}
 
-	es, err := cand.Provider.Stream(ctx, req)
-	if err != nil {
-		outcome := outcomeFor(err)
-		span.SetAttributes(attribute.String("flux.outcome", outcome))
+		// Per-attempt context: cancelling it stops this upstream call (and its
+		// goroutine) without touching other candidates or the parent request.
+		actx, cancel := context.WithCancel(ctx)
+		_, span := telemetry.Tracer().Start(ctx, "router.attempt")
+		span.SetAttributes(attribute.String("flux.provider", cand.name))
+		start := time.Now()
+
+		// The provider transpiles req to its own wire format, so a failover from
+		// an OpenAI-format upstream to an Anthropic-format one just works.
+		es, err := cand.Provider.Stream(actx, req)
+		if err != nil {
+			cancel()
+			if ctx.Err() != nil { // the client went away: don't fail over or trip
+				span.SetAttributes(attribute.String("flux.outcome", "cancelled"))
+				span.End()
+				return nil, Result{Failover: len(attempts), Attempts: join(attempts)}, ctx.Err()
+			}
+			if !isBreakerFailure(err) { // 4xx request fault: not the provider's fault
+				span.SetAttributes(attribute.String("flux.outcome", "rejected"))
+				span.End()
+				attempts = append(attempts, cand.name+":rejected")
+				return nil, Result{Failover: len(attempts), Attempts: join(attempts)}, err
+			}
+			outcome := outcomeFor(err)
+			span.SetAttributes(attribute.String("flux.outcome", outcome))
+			span.End()
+			cand.Breaker.Failure(retryAfterOf(err))
+			attempts = append(attempts, cand.name+":"+outcome)
+			continue
+		}
+
+		first, ferr, eof := r.waitFirst(actx, es, start)
+		span.SetAttributes(attribute.Int64("flux.ttft_ms", time.Since(start).Milliseconds()))
+		if ferr != nil {
+			cancel()
+			_ = es.Close()
+			if ctx.Err() != nil {
+				span.SetAttributes(attribute.String("flux.outcome", "cancelled"))
+				span.End()
+				return nil, Result{Failover: len(attempts), Attempts: join(attempts)}, ctx.Err()
+			}
+			if !isBreakerFailure(ferr) {
+				span.SetAttributes(attribute.String("flux.outcome", "rejected"))
+				span.End()
+				attempts = append(attempts, cand.name+":rejected")
+				return nil, Result{Failover: len(attempts), Attempts: join(attempts)}, ferr
+			}
+			outcome := outcomeFor(ferr)
+			span.SetAttributes(attribute.String("flux.outcome", outcome))
+			span.End()
+			cand.Breaker.Failure(retryAfterOf(ferr))
+			attempts = append(attempts, cand.name+":"+outcome)
+			continue
+		}
+
+		// Point of no return for this upstream call: a provider produced its
+		// first event. A mid-stream error from here on goes to the client (D11);
+		// the router does not switch.
+		cand.Breaker.Success()
+		span.SetAttributes(attribute.String("flux.outcome", "ok"))
 		span.End()
-		return nil, Result{Attempts: name + ":" + outcome}, err
+		attempts = append(attempts, cand.name+":ok")
+
+		ps := &peekStream{inner: es, cancel: cancel, eof: eof}
+		if !eof {
+			ev := first
+			ps.first = &ev
+		}
+		return ps, Result{Provider: cand.name, Failover: len(attempts) - 1, Attempts: join(attempts)}, nil
 	}
 
-	// Waiting for the first event is the TTFT measurement and the "point of no
-	// return" for this upstream call (D11).
-	first, ferr := es.Next(ctx)
-	span.SetAttributes(attribute.Int64("flux.ttft_ms", time.Since(start).Milliseconds()))
-	if ferr != nil && ferr != io.EOF {
-		span.SetAttributes(attribute.String("flux.outcome", outcomeFor(ferr)))
-		span.End()
-		_ = es.Close()
-		return nil, Result{Attempts: name + ":" + outcomeFor(ferr)}, ferr
-	}
-	span.SetAttributes(attribute.String("flux.outcome", "ok"))
-	span.End()
-
-	ps := &peekStream{inner: es}
-	if ferr == io.EOF {
-		ps.eof = true
-	} else {
-		ev := first
-		ps.first = &ev
-	}
-	return ps, Result{Provider: name, Failover: 0, Attempts: name + ":ok"}, nil
+	return nil, Result{Failover: len(attempts), Attempts: join(attempts)}, ErrAllProvidersFailed
 }
 
-// outcomeFor classifies an upstream error for the span attribute / attempts
-// string (mirrors the breaker's failure classes, LLD §3.5).
+// waitFirst reads the first event, enforcing the TTFT SLA. The read runs in a
+// goroutine so the SLA timer can win; on timeout the caller cancels the attempt
+// context, which unblocks the read and lets the goroutine exit (no leak). A
+// buffered channel means the goroutine never blocks on send even if we've moved
+// on. io.EOF is a (empty) success, reported via the eof return.
+func (r *Router) waitFirst(ctx context.Context, es provider.EventStream, start time.Time) (canonical.Event, error, bool) {
+	type res struct {
+		ev  canonical.Event
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		ev, err := es.Next(ctx)
+		ch <- res{ev, err}
+	}()
+
+	var timer <-chan time.Time
+	if r.ttftSLA > 0 {
+		t := time.NewTimer(r.ttftSLA)
+		defer t.Stop()
+		timer = t.C
+	}
+	select {
+	case got := <-ch:
+		if got.err == io.EOF {
+			return canonical.Event{}, nil, true
+		}
+		if got.err != nil {
+			return canonical.Event{}, got.err, false
+		}
+		return got.ev, nil, false
+	case <-timer:
+		return canonical.Event{}, errTTFT, false
+	}
+}
+
+// isBreakerFailure reports whether err should trip the breaker and allow
+// failover. 429/5xx/conn/TTFT do; a 4xx request fault (any other provider error)
+// does not — tripping the breaker on a bad request would punish a healthy
+// provider (Defend-it).
+func isBreakerFailure(err error) bool {
+	return errors.Is(err, provider.ErrRateLimited) ||
+		errors.Is(err, provider.ErrUpstream) ||
+		errors.Is(err, errTTFT)
+}
+
+func retryAfterOf(err error) time.Duration {
+	var rl *provider.RateLimitError
+	if errors.As(err, &rl) {
+		return rl.RetryAfter
+	}
+	return 0
+}
+
+// outcomeFor classifies a failure for the span attribute / attempts string.
 func outcomeFor(err error) string {
 	switch {
+	case errors.Is(err, errTTFT):
+		return "ttft_timeout"
 	case errors.Is(err, provider.ErrRateLimited):
 		return "429"
 	case errors.Is(err, provider.ErrUpstream):
@@ -103,11 +252,24 @@ func outcomeFor(err error) string {
 	}
 }
 
+func join(attempts []string) string {
+	out := ""
+	for i, a := range attempts {
+		if i > 0 {
+			out += ","
+		}
+		out += a
+	}
+	return out
+}
+
 // peekStream replays one already-read first event, then delegates to inner.
+// Close cancels the attempt context, releasing the upstream connection.
 type peekStream struct {
-	inner provider.EventStream
-	first *canonical.Event
-	eof   bool
+	inner  provider.EventStream
+	first  *canonical.Event
+	eof    bool
+	cancel context.CancelFunc
 }
 
 func (p *peekStream) Next(ctx context.Context) (canonical.Event, error) {
@@ -122,4 +284,10 @@ func (p *peekStream) Next(ctx context.Context) (canonical.Event, error) {
 	return p.inner.Next(ctx)
 }
 
-func (p *peekStream) Close() error { return p.inner.Close() }
+func (p *peekStream) Close() error {
+	err := p.inner.Close()
+	if p.cancel != nil {
+		p.cancel()
+	}
+	return err
+}

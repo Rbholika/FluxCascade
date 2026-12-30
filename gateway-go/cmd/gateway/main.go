@@ -148,7 +148,11 @@ func buildRouter(cfg *config.Config) (*router.Router, error) {
 	if len(ps) == 0 {
 		return nil, fmt.Errorf("no providers configured")
 	}
-	return router.New(ps...), nil
+	return router.NewWithOptions(router.Options{
+		TTFTSLA:         cfg.TTFTSLA,
+		BreakerFailures: cfg.BreakerFailures,
+		BreakerCooldown: cfg.BreakerCooldown,
+	}, ps...), nil
 }
 
 // otelTransport instruments the outbound HTTP client so upstream calls appear

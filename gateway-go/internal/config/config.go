@@ -57,6 +57,11 @@ type Config struct {
 	OffloadPreviewKeys  int           // FLUX_OFFLOAD_PREVIEW_KEYS
 	RefTTL              time.Duration // FLUX_REF_TTL: how long a ref lives in Redis
 	DerefMaxHops        int           // FLUX_DEREF_MAX_HOPS (D12, default 2)
+
+	// Router + circuit breaker (STEP-13).
+	TTFTSLA         time.Duration // FLUX_TTFT_SLA_MS: first-event deadline per upstream; 0 disables
+	BreakerFailures int           // FLUX_BREAKER_FAILURES: consecutive failures that trip a breaker
+	BreakerCooldown time.Duration // FLUX_BREAKER_COOLDOWN_MS: how long a tripped breaker stays open
 }
 
 // validStrategies / validModes gate the two config enums so a typo fails fast at
@@ -83,6 +88,10 @@ const (
 	defaultOffloadPreviewKeys  = 12
 	defaultRefTTL              = 30 * time.Minute
 	defaultDerefMaxHops        = 2 // D12
+
+	defaultTTFTSLA         = 10 * time.Second // generous: real LLM TTFT is seconds
+	defaultBreakerFailures = 5
+	defaultBreakerCooldown = 10 * time.Second
 )
 
 // Defaults in code (CLAUDE.md convention).
@@ -124,6 +133,33 @@ func Load() (*Config, error) {
 		OffloadPreviewKeys:  defaultOffloadPreviewKeys,
 		RefTTL:              defaultRefTTL,
 		DerefMaxHops:        defaultDerefMaxHops,
+		TTFTSLA:             defaultTTFTSLA,
+		BreakerFailures:     defaultBreakerFailures,
+		BreakerCooldown:     defaultBreakerCooldown,
+	}
+
+	// Millisecond-valued durations (FLUX_*_MS): parse an int, treat as ms.
+	for _, d := range []struct {
+		env string
+		dst *time.Duration
+	}{
+		{"FLUX_TTFT_SLA_MS", &c.TTFTSLA},
+		{"FLUX_BREAKER_COOLDOWN_MS", &c.BreakerCooldown},
+	} {
+		if v := os.Getenv(d.env); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("%s: want a non-negative integer (ms), got %q", d.env, v)
+			}
+			*d.dst = time.Duration(n) * time.Millisecond
+		}
+	}
+	if v := os.Getenv("FLUX_BREAKER_FAILURES"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return nil, fmt.Errorf("FLUX_BREAKER_FAILURES: want a positive integer, got %q", v)
+		}
+		c.BreakerFailures = n
 	}
 
 	for _, d := range []struct {

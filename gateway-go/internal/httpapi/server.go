@@ -98,6 +98,15 @@ func (s *Server) routes() {
 	if s.sel != nil {
 		s.mux.HandleFunc("POST /v1/tasks", s.handleTasks)
 	}
+	// Breaker introspection, opt-in via FLUX_DEBUG (D23 observability).
+	if s.rtr != nil && s.cfg != nil && s.cfg.Debug {
+		s.mux.HandleFunc("GET /debug/breakers", s.handleDebugBreakers)
+	}
+}
+
+// handleDebugBreakers reports each provider's breaker state (GET /debug/breakers).
+func (s *Server) handleDebugBreakers(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.rtr.Snapshots())
 }
 
 // chain applies middleware outermost-first. Execution order per request:
