@@ -1,0 +1,136 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/deref"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/offload"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/toolsel"
+)
+
+// prepResult is the shared pipeline output both the OpenAI and Anthropic
+// endpoints feed into the router/deref loop (§3.11: both reuse one pipeline).
+type prepResult struct {
+	req            *canonical.Request
+	sid            string
+	strategy       string
+	prefixHash     string
+	offloadedBytes int
+	toolsSent      int
+}
+
+// apiError is a format-neutral error the caller renders in the client's format.
+type apiError struct {
+	status int
+	code   string
+	msg    string
+}
+
+// prepare runs the format-independent request pipeline: session/task identity →
+// tool selection → offloading (+ flux_deref) → context compilation. It never
+// writes to the client; on failure it returns an apiError for the caller to
+// render (OpenAI or Anthropic error body).
+func (s *Server) prepare(r *http.Request, req *canonical.Request) (*prepResult, *apiError) {
+	sid := r.Header.Get(telemetry.HdrSessionID)
+	if sid == "" {
+		sid = "s_" + randHex(8)
+	}
+	req.SessionID = sid
+	req.TaskID = r.Header.Get(telemetry.HdrTaskID)
+	pr := &prepResult{req: req, sid: sid, toolsSent: len(req.Tools)}
+
+	// Tool selection (STEP-09): the strategy picks the set for this caller's role.
+	if s.sel != nil {
+		mask, _ := RoleMaskFrom(r.Context())
+		sel, selErr := s.sel.Select(r.Context(), req, toolsel.Caller{Mask: mask}, r.Header.Get(telemetry.HdrStrategy))
+		if selErr != nil {
+			// Retrieval unreachable at task start (docs/03 §3.7). A Redis outage
+			// is absorbed inside Select (degraded), not surfaced here.
+			s.log.Warn("tool selection failed", "request_id", RequestIDFrom(r.Context()), "err", selErr.Error())
+			return nil, &apiError{http.StatusServiceUnavailable, "retrieval_unavailable", "tool selection failed: " + selErr.Error()}
+		}
+		req.Tools = sel.Tools
+		pr.strategy = sel.Strategy
+	}
+
+	// Pointer offloading (STEP-11), with the accepted ref-store-down degradation.
+	if s.off != nil && s.off.Enabled() {
+		work := req.Clone()
+		ores, oerr := s.off.Apply(r.Context(), work)
+		if oerr != nil {
+			s.log.Warn("offload store unavailable; serving without offloading (degraded)",
+				"request_id", RequestIDFrom(r.Context()), "err", oerr.Error())
+			trace.SpanFromContext(r.Context()).SetAttributes(attribute.Bool("flux.degraded", true))
+		} else {
+			req = work
+			pr.offloadedBytes = ores.BytesOffloaded
+			req.Tools = append(req.Tools, offload.DerefTool())
+		}
+	}
+
+	// Context compiler (STEP-10): stable cacheable prefix + fingerprint.
+	if s.comp != nil {
+		compiled, info, cerr := s.comp.Compile(r.Context(), req)
+		if cerr != nil {
+			s.log.Warn("compile failed", "request_id", RequestIDFrom(r.Context()), "err", cerr.Error())
+			return nil, &apiError{http.StatusBadRequest, "unsupported_field", "could not compile request: " + cerr.Error()}
+		}
+		req = compiled
+		pr.prefixHash = info.Short()
+	}
+
+	pr.req = req
+	pr.toolsSent = len(req.Tools) // the set actually sent upstream (incl. flux tools)
+	return pr, nil
+}
+
+// setFluxHeaders writes the X-Flux-* response headers from a hop's routing
+// result. Called only after the first upstream event so X-Flux-Provider is
+// truthful and D11 failover-before-first-byte holds.
+func (s *Server) setFluxHeaders(r *http.Request, h http.Header, pr *prepResult, result router.Result) {
+	h.Set(telemetry.HdrSessionID, pr.sid)
+	h.Set(telemetry.HdrProvider, result.Provider)
+	h.Set(telemetry.HdrFailover, strconv.Itoa(result.Failover))
+	h.Set(telemetry.HdrAttempts, result.Attempts)
+	if pr.strategy != "" {
+		h.Set(telemetry.HdrStrategy, pr.strategy)
+	}
+	h.Set(telemetry.HdrToolsSent, strconv.Itoa(pr.toolsSent))
+	if pr.prefixHash != "" {
+		h.Set(telemetry.HdrPrefixHash, pr.prefixHash)
+	}
+	if pr.offloadedBytes > 0 {
+		h.Set(telemetry.HdrOffloadedBytes, strconv.Itoa(pr.offloadedBytes))
+	}
+	if tid := telemetry.TraceIDFromContext(r.Context()); tid != "" {
+		h.Set(telemetry.HdrTraceID, tid)
+	}
+}
+
+// searchFuncFor builds the core_plus_search hook for the deref loop, or nil when
+// search_tools is not live for this request's strategy.
+func (s *Server) searchFuncFor(r *http.Request, pr *prepResult) deref.SearchFunc {
+	if s.sel == nil || pr.strategy != "core_plus_search" {
+		return nil
+	}
+	mask, _ := RoleMaskFrom(r.Context())
+	offloadOn := s.off != nil && s.off.Enabled()
+	return func(ctx context.Context, query string, k int) ([]canonical.Tool, error) {
+		merged, err := s.sel.AppendSearchResults(ctx, pr.req.SessionID, pr.req.TaskID, query, toolsel.Caller{Mask: mask}, k)
+		if err != nil {
+			return nil, err
+		}
+		if offloadOn {
+			merged = append(merged, offload.DerefTool())
+		}
+		return merged, nil
+	}
+}

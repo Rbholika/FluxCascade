@@ -91,6 +91,10 @@ func (s *Server) routes() {
 	if s.rtr != nil {
 		s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	}
+	// /v1/messages reuses the deref loop, so it needs both the router and a loop.
+	if s.rtr != nil && s.loop != nil {
+		s.mux.HandleFunc("POST /v1/messages", s.handleMessages)
+	}
 	if s.sel != nil {
 		s.mux.HandleFunc("POST /v1/tasks", s.handleTasks)
 	}

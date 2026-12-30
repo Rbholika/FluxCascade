@@ -86,7 +86,26 @@ type Request struct {
 	MaxTokens         int
 	Temperature       *float64
 	Stream            bool
-	ClientFormat      WireFormat // the format the request arrived in
+	ToolChoice        *ToolChoice // nil = provider default
+	ClientFormat      WireFormat  // the format the request arrived in
+}
+
+// ToolChoiceMode is the provider-neutral tool-choice policy. The two formats
+// name the "must call some tool" case differently (OpenAI "required", Anthropic
+// "any"); canonical picks one name (Any) and each transpiler maps it.
+type ToolChoiceMode string
+
+const (
+	ToolChoiceAuto ToolChoiceMode = "auto" // model decides
+	ToolChoiceAny  ToolChoiceMode = "any"  // must call some tool (OpenAI "required")
+	ToolChoiceNone ToolChoiceMode = "none" // must not call a tool
+	ToolChoiceTool ToolChoiceMode = "tool" // must call the tool named in Name
+)
+
+// ToolChoice is how the request constrains tool use.
+type ToolChoice struct {
+	Mode ToolChoiceMode
+	Name string // only for ToolChoiceTool
 }
 
 // EventType tags a streamed Event.
@@ -115,8 +134,11 @@ type Usage struct {
 	InputTokens       int
 	OutputTokens      int
 	CachedInputTokens int
-	Provider          string
-	Model             string
+	// ThinkingDropped counts upstream thinking/reasoning blocks the transpiler
+	// discarded (no canonical equivalent) — part of the failover tax (§3.11).
+	ThinkingDropped int
+	Provider        string
+	Model           string
 }
 
 // Text returns the concatenated text of a message's text parts. Non-text parts
@@ -143,6 +165,11 @@ func (r *Request) Clone() *Request {
 	if r.Temperature != nil {
 		t := *r.Temperature
 		cp.Temperature = &t
+	}
+
+	if r.ToolChoice != nil {
+		tc := *r.ToolChoice
+		cp.ToolChoice = &tc
 	}
 
 	if r.Tools != nil {

@@ -13,13 +13,14 @@ import "encoding/json"
 
 // ChatRequest is the subset of POST /v1/chat/completions we send/accept.
 type ChatRequest struct {
-	Model         string         `json:"model"`
-	Messages      []ChatMessage  `json:"messages"`
-	Tools         []Tool         `json:"tools,omitempty"`
-	Stream        bool           `json:"stream,omitempty"`
-	MaxTokens     *int           `json:"max_tokens,omitempty"`
-	Temperature   *float64       `json:"temperature,omitempty"`
-	StreamOptions *StreamOptions `json:"stream_options,omitempty"`
+	Model         string          `json:"model"`
+	Messages      []ChatMessage   `json:"messages"`
+	Tools         []Tool          `json:"tools,omitempty"`
+	ToolChoice    json.RawMessage `json:"tool_choice,omitempty"`
+	Stream        bool            `json:"stream,omitempty"`
+	MaxTokens     *int            `json:"max_tokens,omitempty"`
+	Temperature   *float64        `json:"temperature,omitempty"`
+	StreamOptions *StreamOptions  `json:"stream_options,omitempty"`
 }
 
 // Tool is the OpenAI function-tool shape: {"type":"function","function":{...}}.

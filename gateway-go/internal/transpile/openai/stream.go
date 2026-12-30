@@ -31,6 +31,20 @@ func DecodeStream(rc io.ReadCloser) provider.EventStream {
 type stream struct {
 	rc io.ReadCloser
 	sc *bufio.Scanner
+
+	// Tool-call fragments are assembled here: OpenAI streams id/name in the first
+	// fragment for an index and the arguments string in pieces across later
+	// chunks (VERIFY V7, chat.completion.chunk: delta.tool_calls[].index). A
+	// complete canonical tool_call is only emitted once the call is done, so the
+	// event always carries parseable arguments (Defend-it: no partial JSON out).
+	pending map[int]*toolAccum
+	order   []int             // indices in first-seen order (parallel calls keep order)
+	ready   []canonical.Event // assembled events waiting to be returned
+}
+
+type toolAccum struct {
+	id, name string
+	args     strings.Builder
 }
 
 // Next returns the next canonical event, or io.EOF at the end. It honors ctx
@@ -39,6 +53,9 @@ type stream struct {
 func (s *stream) Next(ctx context.Context) (canonical.Event, error) {
 	if err := ctx.Err(); err != nil {
 		return canonical.Event{}, err
+	}
+	if ev, ok := s.pop(); ok {
+		return ev, nil
 	}
 	for s.sc.Scan() {
 		line := strings.TrimRight(s.sc.Text(), "\r")
@@ -50,40 +67,102 @@ func (s *stream) Next(ctx context.Context) (canonical.Event, error) {
 			continue
 		}
 		if data == doneSentinel {
-			return canonical.Event{Type: canonical.EventDone}, nil
+			s.flush() // emit any assembled calls before the terminator
+			s.ready = append(s.ready, canonical.Event{Type: canonical.EventDone})
+			if ev, ok := s.pop(); ok {
+				return ev, nil
+			}
+			continue
 		}
 		var chunk Chunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return canonical.Event{}, fmt.Errorf("decode chunk: %w", err)
 		}
-		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
-			return canonical.Event{Type: canonical.EventTextDelta, Text: chunk.Choices[0].Delta.Content}, nil
-		}
-		// A tool call in the delta. The mock sends a whole call in one chunk;
-		// accumulating argument fragments across chunks is STEP-12.
-		if len(chunk.Choices) > 0 && len(chunk.Choices[0].Delta.ToolCalls) > 0 {
-			tc := chunk.Choices[0].Delta.ToolCalls[0]
-			if tc.Function.Name != "" {
-				return canonical.Event{Type: canonical.EventToolCall, ToolCall: &canonical.ToolCall{
-					ID: tc.ID, OrigID: tc.ID, Name: tc.Function.Name,
-					Arguments: json.RawMessage(tc.Function.Arguments), // OpenAI arguments is a JSON string = object text
-				}}, nil
+		if len(chunk.Choices) > 0 {
+			ch := chunk.Choices[0]
+			if ch.Delta.Content != "" {
+				return canonical.Event{Type: canonical.EventTextDelta, Text: ch.Delta.Content}, nil
+			}
+			for _, tc := range ch.Delta.ToolCalls {
+				s.accumulate(tc)
+			}
+			// finish_reason marks the model's turn complete → the calls are whole.
+			if ch.FinishReason != nil && *ch.FinishReason != "" {
+				s.flush()
 			}
 		}
 		// A final usage chunk has empty choices and a populated usage object.
 		if chunk.Usage != nil {
-			return canonical.Event{Type: canonical.EventUsage, Usage: &canonical.Usage{
+			s.flush() // in case finish_reason never arrived before usage
+			s.ready = append(s.ready, canonical.Event{Type: canonical.EventUsage, Usage: &canonical.Usage{
 				InputTokens:  chunk.Usage.PromptTokens,
 				OutputTokens: chunk.Usage.CompletionTokens,
 				Model:        chunk.Model,
-			}}, nil
+			}})
 		}
-		// Role-only first delta or finish-reason-only chunk: nothing to emit.
+		if ev, ok := s.pop(); ok {
+			return ev, nil
+		}
+		// Otherwise role-only / argument-fragment / finish chunk with nothing ready yet.
 	}
 	if err := s.sc.Err(); err != nil {
 		return canonical.Event{}, err
 	}
+	s.flush() // a stream that ends without [DONE] still yields its calls
+	if ev, ok := s.pop(); ok {
+		return ev, nil
+	}
 	return canonical.Event{}, io.EOF
+}
+
+// accumulate folds one streamed tool-call fragment into the pending call at its
+// index. id and name arrive first; arguments arrive in pieces.
+func (s *stream) accumulate(tc ToolCallDelta) {
+	if s.pending == nil {
+		s.pending = map[int]*toolAccum{}
+	}
+	a := s.pending[tc.Index]
+	if a == nil {
+		a = &toolAccum{}
+		s.pending[tc.Index] = a
+		s.order = append(s.order, tc.Index)
+	}
+	if tc.ID != "" {
+		a.id = tc.ID
+	}
+	if tc.Function.Name != "" {
+		a.name = tc.Function.Name
+	}
+	a.args.WriteString(tc.Function.Arguments)
+}
+
+// flush turns every assembled call into a canonical tool_call event, in
+// first-seen index order, and clears the buffer.
+func (s *stream) flush() {
+	for _, idx := range s.order {
+		a := s.pending[idx]
+		if a == nil || a.name == "" {
+			continue
+		}
+		args := a.args.String()
+		if strings.TrimSpace(args) == "" {
+			args = "{}" // a no-argument call still has a valid JSON object
+		}
+		s.ready = append(s.ready, canonical.Event{Type: canonical.EventToolCall, ToolCall: &canonical.ToolCall{
+			ID: a.id, OrigID: a.id, Name: a.name, Arguments: json.RawMessage(args),
+		}})
+	}
+	s.pending = nil
+	s.order = nil
+}
+
+func (s *stream) pop() (canonical.Event, bool) {
+	if len(s.ready) == 0 {
+		return canonical.Event{}, false
+	}
+	ev := s.ready[0]
+	s.ready = s.ready[1:]
+	return ev, true
 }
 
 func (s *stream) Close() error { return s.rc.Close() }

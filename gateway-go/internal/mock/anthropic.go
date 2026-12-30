@@ -64,12 +64,108 @@ func AnthropicHandler(base Profile) http.HandlerFunc {
 		_ = json.Unmarshal(body, &probe)
 		inputTokens := mockInputTokens(body)
 
+		// Emit the scripted tool call until a tool_result for it comes back, so
+		// the gateway's deref loop terminates after one hop (same contract as the
+		// OpenAI mock).
+		emitTool := prof.ToolCall != nil && !hasAnthToolResultFor(body, anthMockToolUseID)
+
 		if probe.Stream {
+			if emitTool {
+				streamAnthropicToolUse(r.Context(), w, prof, *prof.ToolCall, inputTokens)
+				return
+			}
 			streamAnthropic(r.Context(), w, prof, rng, inputTokens)
+			return
+		}
+		if emitTool {
+			writeAnthropicToolUse(w, *prof.ToolCall, inputTokens)
 			return
 		}
 		writeAnthropicMessage(w, prof, rng, inputTokens)
 	}
+}
+
+// anthMockToolUseID is the id the Anthropic mock puts on its tool_use block.
+const anthMockToolUseID = "toolu_mock"
+
+// hasAnthToolResultFor reports whether any user message carries a tool_result
+// block answering the given tool_use_id.
+func hasAnthToolResultFor(body []byte, toolUseID string) bool {
+	var in struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return false
+	}
+	for _, m := range in.Messages {
+		var blocks []struct {
+			Type      string `json:"type"`
+			ToolUseID string `json:"tool_use_id"`
+		}
+		if json.Unmarshal(m.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_result" && b.ToolUseID == toolUseID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func streamAnthropicToolUse(ctx context.Context, w http.ResponseWriter, prof Profile, tc ScriptedToolCall, inputTokens int) {
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flush(flusher)
+
+	writeSSEEvent(w, flusher, "message_start", map[string]any{
+		"type": "message_start",
+		"message": anthMessage{
+			ID: "msg_mock", Type: "message", Role: "assistant",
+			Content: []anthTextBlock{}, Model: mockModel,
+			Usage: anthUsage{InputTokens: inputTokens, OutputTokens: 0},
+		},
+	})
+	if !sleepCtx(ctx, msDur(prof.TTFTms)) {
+		return
+	}
+	writeSSEEvent(w, flusher, "content_block_start", map[string]any{
+		"type": "content_block_start", "index": 0,
+		"content_block": map[string]any{"type": "tool_use", "id": anthMockToolUseID, "name": tc.Name, "input": map[string]any{}},
+	})
+	// Arguments (a JSON string) go out as one input_json_delta fragment.
+	writeSSEEvent(w, flusher, "content_block_delta", map[string]any{
+		"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "input_json_delta", "partial_json": tc.Arguments},
+	})
+	writeSSEEvent(w, flusher, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	writeSSEEvent(w, flusher, "message_delta", map[string]any{
+		"type":  "message_delta",
+		"delta": map[string]any{"stop_reason": "tool_use", "stop_sequence": nil},
+		"usage": anthUsage{OutputTokens: 1},
+	})
+	writeSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"})
+}
+
+func writeAnthropicToolUse(w http.ResponseWriter, tc ScriptedToolCall, inputTokens int) {
+	stop := "tool_use"
+	input := json.RawMessage(tc.Arguments)
+	if len(input) == 0 {
+		input = json.RawMessage(`{}`)
+	}
+	resp := map[string]any{
+		"id": "msg_mock", "type": "message", "role": "assistant", "model": mockModel,
+		"content":     []any{map[string]any{"type": "tool_use", "id": anthMockToolUseID, "name": tc.Name, "input": input}},
+		"stop_reason": stop, "stop_sequence": nil,
+		"usage": anthUsage{InputTokens: inputTokens, OutputTokens: 1},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func streamAnthropic(ctx context.Context, w http.ResponseWriter, prof Profile, rng *rand.Rand, inputTokens int) {

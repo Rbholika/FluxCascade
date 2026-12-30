@@ -23,6 +23,9 @@ func EncodeRequest(req *canonical.Request, model string) ([]byte, error) {
 			Name: t.Name, Description: t.Description, Parameters: t.InputSchema,
 		}})
 	}
+	if tc := encodeToolChoice(req.ToolChoice); tc != nil {
+		out.ToolChoice = tc
+	}
 	for _, m := range req.Messages {
 		switch m.Role {
 		case canonical.RoleTool:
@@ -94,6 +97,7 @@ func DecodeRequest(body []byte) (*canonical.Request, error) {
 				Parameters  json.RawMessage `json:"parameters"`
 			} `json:"function"`
 		} `json:"tools"`
+		ToolChoice json.RawMessage `json:"tool_choice"`
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
 		return nil, fmt.Errorf("decode openai request: %w", err)
@@ -119,6 +123,7 @@ func DecodeRequest(body []byte) (*canonical.Request, error) {
 	} else if in.MaxCompletionTokens != nil {
 		req.MaxTokens = *in.MaxCompletionTokens
 	}
+	req.ToolChoice = decodeToolChoice(in.ToolChoice)
 
 	for _, m := range in.Messages {
 		text, err := contentToText(m.Content)
@@ -159,6 +164,58 @@ func DecodeRequest(body []byte) (*canonical.Request, error) {
 	return req, nil
 }
 
+// encodeToolChoice maps canonical ToolChoice to the OpenAI shape (VERIFY V7,
+// tool_choice): "none"/"auto"/"required" strings, or {"type":"function",
+// "function":{"name":...}} to force one tool. Canonical "any" is OpenAI
+// "required". Returns nil for the provider default.
+func encodeToolChoice(tc *canonical.ToolChoice) json.RawMessage {
+	if tc == nil {
+		return nil
+	}
+	switch tc.Mode {
+	case canonical.ToolChoiceAuto:
+		return json.RawMessage(`"auto"`)
+	case canonical.ToolChoiceAny:
+		return json.RawMessage(`"required"`)
+	case canonical.ToolChoiceNone:
+		return json.RawMessage(`"none"`)
+	case canonical.ToolChoiceTool:
+		b, _ := json.Marshal(map[string]any{"type": "function", "function": map[string]string{"name": tc.Name}})
+		return b
+	}
+	return nil
+}
+
+// decodeToolChoice parses the OpenAI tool_choice (string or object) into the
+// canonical model.
+func decodeToolChoice(raw json.RawMessage) *canonical.ToolChoice {
+	if len(raw) == 0 {
+		return nil
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		switch s {
+		case "auto":
+			return &canonical.ToolChoice{Mode: canonical.ToolChoiceAuto}
+		case "required":
+			return &canonical.ToolChoice{Mode: canonical.ToolChoiceAny}
+		case "none":
+			return &canonical.ToolChoice{Mode: canonical.ToolChoiceNone}
+		}
+		return nil
+	}
+	var obj struct {
+		Type     string `json:"type"`
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && obj.Function.Name != "" {
+		return &canonical.ToolChoice{Mode: canonical.ToolChoiceTool, Name: obj.Function.Name}
+	}
+	return nil
+}
+
 // contentToText accepts either a JSON string or an array of {type:"text",text}
 // parts and returns the concatenated text. Other part types are ignored (text
 // only this step).
@@ -179,9 +236,13 @@ func contentToText(raw json.RawMessage) (string, error) {
 	}
 	var out string
 	for _, p := range parts {
-		if p.Type == "text" {
-			out += p.Text
+		if p.Type != "text" {
+			// Images, audio, files, etc. have no canonical equivalent. Refusing
+			// is deliberate (§3.11): a silent drop produces a wrong answer that
+			// looks right. The handler maps this to 400 unsupported_field.
+			return "", fmt.Errorf("unsupported content block %q", p.Type)
 		}
+		out += p.Text
 	}
 	return out, nil
 }

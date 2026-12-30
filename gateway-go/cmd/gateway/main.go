@@ -20,6 +20,7 @@ import (
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/httpapi"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/offload"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider/anthropiccompat"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider/openaicompat"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/session"
@@ -126,9 +127,10 @@ func main() {
 	log.Info("stopped")
 }
 
-// buildRouter constructs providers from config. STEP-04 only handles the
-// openai wire (openaicompat → mock/Groq); the anthropic adapter (Ollama) comes
-// in STEP-14.
+// buildRouter constructs providers from config. The openai wire goes through
+// openaicompat (mock/Groq); the anthropic wire through anthropiccompat (mock
+// now, Ollama in STEP-14). A single canonical pipeline feeds either, so an
+// OpenAI-format client can be served by an Anthropic upstream just by config.
 func buildRouter(cfg *config.Config) (*router.Router, error) {
 	var ps []provider.Provider
 	for _, spec := range cfg.Providers {
@@ -137,8 +139,10 @@ func buildRouter(cfg *config.Config) (*router.Router, error) {
 			// Real Groq key would come from the environment later; the mock
 			// needs none.
 			ps = append(ps, openaicompat.New(spec.Name, spec.URL, spec.Model, "", &http.Client{Transport: otelTransport()}))
+		case "anthropic":
+			ps = append(ps, anthropiccompat.New(spec.Name, spec.URL, spec.Model, "", 0, &http.Client{Transport: otelTransport()}))
 		default:
-			return nil, fmt.Errorf("provider %q: wire %q not supported yet (STEP-14)", spec.Name, spec.Wire)
+			return nil, fmt.Errorf("provider %q: wire %q not supported", spec.Name, spec.Wire)
 		}
 	}
 	if len(ps) == 0 {
