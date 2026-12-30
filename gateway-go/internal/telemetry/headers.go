@@ -17,15 +17,16 @@ func NewTransport(base http.RoundTripper) http.RoundTripper {
 // X-Flux-* response header names (docs/05-API-SPEC.md §5.1). Later steps fill in
 // the remaining ones (prefix hash, offloaded bytes, tools sent).
 const (
-	HdrSessionID  = "X-Flux-Session-Id"
-	HdrTaskID     = "X-Flux-Task-Id" // request: task boundary for per_task/core_plus_search
-	HdrProvider   = "X-Flux-Provider"
-	HdrFailover   = "X-Flux-Failover"
-	HdrAttempts   = "X-Flux-Attempts"
-	HdrStrategy   = "X-Flux-Strategy" // request: override (guarded); response: strategy applied
-	HdrToolsSent  = "X-Flux-Tools-Sent"
-	HdrPrefixHash = "X-Flux-Prefix-Hash" // first 12 hex of the stable prefix hash
-	HdrTraceID    = "X-Flux-Trace-Id"
+	HdrSessionID      = "X-Flux-Session-Id"
+	HdrTaskID         = "X-Flux-Task-Id" // request: task boundary for per_task/core_plus_search
+	HdrProvider       = "X-Flux-Provider"
+	HdrFailover       = "X-Flux-Failover"
+	HdrAttempts       = "X-Flux-Attempts"
+	HdrStrategy       = "X-Flux-Strategy" // request: override (guarded); response: strategy applied
+	HdrToolsSent      = "X-Flux-Tools-Sent"
+	HdrPrefixHash     = "X-Flux-Prefix-Hash"     // first 12 hex of the stable prefix hash
+	HdrOffloadedBytes = "X-Flux-Offloaded-Bytes" // total tool-output bytes replaced by refs
+	HdrTraceID        = "X-Flux-Trace-Id"
 )
 
 // TraceIDFromContext returns the active span's trace ID as hex, or "" if there

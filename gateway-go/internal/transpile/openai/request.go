@@ -16,8 +16,38 @@ func EncodeRequest(req *canonical.Request, model string) ([]byte, error) {
 	if req.System != "" {
 		out.Messages = append(out.Messages, ChatMessage{Role: string(canonical.RoleSystem), Content: req.System})
 	}
+	// Tools go upstream so the model can call them (STEP-09 selection + STEP-11
+	// flux tools). Schemas are already canonicalized by the compiler.
+	for _, t := range req.Tools {
+		out.Tools = append(out.Tools, Tool{Type: "function", Function: ToolFunction{
+			Name: t.Name, Description: t.Description, Parameters: t.InputSchema,
+		}})
+	}
 	for _, m := range req.Messages {
-		out.Messages = append(out.Messages, ChatMessage{Role: string(m.Role), Content: m.Text()})
+		switch m.Role {
+		case canonical.RoleTool:
+			// A tool message becomes one OpenAI role:"tool" message per result.
+			for _, p := range m.Parts {
+				if p.Type == canonical.PartToolResult && p.ToolResult != nil {
+					out.Messages = append(out.Messages, ChatMessage{
+						Role: "tool", ToolCallID: p.ToolResult.CallID, Content: p.ToolResult.Content,
+					})
+				}
+			}
+		case canonical.RoleAssistant:
+			msg := ChatMessage{Role: string(m.Role), Content: m.Text()}
+			for _, p := range m.Parts {
+				if p.Type == canonical.PartToolCall && p.ToolCall != nil {
+					msg.ToolCalls = append(msg.ToolCalls, ToolCallWire{
+						ID: p.ToolCall.ID, Type: "function",
+						Function: ToolCallFunction{Name: p.ToolCall.Name, Arguments: string(p.ToolCall.Arguments)},
+					})
+				}
+			}
+			out.Messages = append(out.Messages, msg)
+		default:
+			out.Messages = append(out.Messages, ChatMessage{Role: string(m.Role), Content: m.Text()})
+		}
 	}
 	if req.MaxTokens > 0 {
 		mt := req.MaxTokens
@@ -44,8 +74,17 @@ func DecodeRequest(body []byte) (*canonical.Request, error) {
 		MaxCompletionTokens *int     `json:"max_completion_tokens"`
 		Temperature         *float64 `json:"temperature"`
 		Messages            []struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
+			Role       string          `json:"role"`
+			Content    json.RawMessage `json:"content"`
+			ToolCallID string          `json:"tool_call_id"`
+			ToolCalls  []struct {
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
 		} `json:"messages"`
 		Tools []struct {
 			Type     string `json:"type"`
@@ -86,17 +125,36 @@ func DecodeRequest(body []byte) (*canonical.Request, error) {
 		if err != nil {
 			return nil, err
 		}
-		if m.Role == string(canonical.RoleSystem) {
+		switch m.Role {
+		case string(canonical.RoleSystem):
 			if req.System != "" {
 				req.System += "\n"
 			}
 			req.System += text
-			continue
+		case string(canonical.RoleTool):
+			// A tool result in the history — this is what the offloader rewrites
+			// into a ref when it is large (STEP-11).
+			req.Messages = append(req.Messages, canonical.Message{
+				Role:  canonical.RoleTool,
+				Parts: []canonical.Part{{Type: canonical.PartToolResult, ToolResult: &canonical.ToolResult{CallID: m.ToolCallID, Content: text}}},
+			})
+		case string(canonical.RoleAssistant):
+			parts := []canonical.Part{}
+			if text != "" {
+				parts = append(parts, canonical.Part{Type: canonical.PartText, Text: text})
+			}
+			for _, tc := range m.ToolCalls {
+				parts = append(parts, canonical.Part{Type: canonical.PartToolCall, ToolCall: &canonical.ToolCall{
+					ID: tc.ID, OrigID: tc.ID, Name: tc.Function.Name, Arguments: json.RawMessage(tc.Function.Arguments),
+				}})
+			}
+			req.Messages = append(req.Messages, canonical.Message{Role: canonical.RoleAssistant, Parts: parts})
+		default:
+			req.Messages = append(req.Messages, canonical.Message{
+				Role:  canonical.Role(m.Role),
+				Parts: []canonical.Part{{Type: canonical.PartText, Text: text}},
+			})
 		}
-		req.Messages = append(req.Messages, canonical.Message{
-			Role:  canonical.Role(m.Role),
-			Parts: []canonical.Part{{Type: canonical.PartText, Text: text}},
-		})
 	}
 	return req, nil
 }

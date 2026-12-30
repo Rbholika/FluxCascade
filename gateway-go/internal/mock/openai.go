@@ -38,12 +38,95 @@ func OpenAIHandler(base Profile) http.HandlerFunc {
 		_ = json.Unmarshal(body, &probe)
 		inputTokens := mockInputTokens(body)
 
+		// Emit the scripted tool call only until the gateway feeds back a result
+		// for THIS call (matched by tool_call_id), so the deref loop terminates
+		// after one hop. Other tool results in the history (e.g. an offloaded one)
+		// must not suppress it.
+		emitTool := prof.ToolCall != nil && !hasToolResultFor(body, mockToolCallID)
+
 		if probe.Stream {
+			if emitTool {
+				streamOpenAIToolCall(r.Context(), w, prof, *prof.ToolCall, inputTokens)
+				return
+			}
 			streamOpenAI(r.Context(), w, prof, rng, inputTokens)
+			return
+		}
+		if emitTool {
+			writeOpenAIToolCall(w, *prof.ToolCall, inputTokens)
 			return
 		}
 		writeOpenAICompletion(w, prof, rng, inputTokens)
 	}
+}
+
+// mockToolCallID is the id the mock puts on the tool call it emits, so it can
+// recognise the gateway's result for that specific call.
+const mockToolCallID = "call_mock"
+
+// hasToolResultFor reports whether the request carries a tool result answering
+// the given tool_call_id (an OpenAI role:"tool" message with that id).
+func hasToolResultFor(body []byte, callID string) bool {
+	var in struct {
+		Messages []struct {
+			Role       string `json:"role"`
+			ToolCallID string `json:"tool_call_id"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return false
+	}
+	for _, m := range in.Messages {
+		if m.Role == "tool" && m.ToolCallID == callID {
+			return true
+		}
+	}
+	return false
+}
+
+// streamOpenAIToolCall emits one streamed tool call then a usage chunk + [DONE].
+func streamOpenAIToolCall(ctx context.Context, w http.ResponseWriter, prof Profile, tc ScriptedToolCall, inputTokens int) {
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flush(flusher)
+	if !sleepCtx(ctx, msDur(prof.TTFTms)) {
+		return
+	}
+	writeSSEData(w, flusher, openai.Chunk{
+		ID: mockID, Object: "chat.completion.chunk", Model: mockModel,
+		Choices: []openai.ChunkChoice{{Index: 0, Delta: openai.Delta{Role: "assistant", ToolCalls: []openai.ToolCallDelta{{
+			Index: 0, ID: mockToolCallID, Type: "function",
+			Function: openai.ToolCallFunction{Name: tc.Name, Arguments: tc.Arguments},
+		}}}}},
+	})
+	tcr := "tool_calls"
+	writeSSEData(w, flusher, openai.Chunk{
+		ID: mockID, Object: "chat.completion.chunk", Model: mockModel,
+		Choices: []openai.ChunkChoice{{Index: 0, FinishReason: &tcr}},
+	})
+	writeSSEData(w, flusher, openai.Chunk{
+		ID: mockID, Object: "chat.completion.chunk", Model: mockModel,
+		Choices: []openai.ChunkChoice{},
+		Usage:   &openai.Usage{PromptTokens: inputTokens, CompletionTokens: 1, TotalTokens: inputTokens + 1},
+	})
+	io.WriteString(w, "data: [DONE]\n\n")
+	flush(flusher)
+}
+
+// writeOpenAIToolCall is the non-streamed tool-call response.
+func writeOpenAIToolCall(w http.ResponseWriter, tc ScriptedToolCall, inputTokens int) {
+	resp := openai.CompletionResponse{
+		ID: mockID, Object: "chat.completion", Model: mockModel,
+		Choices: []openai.RespChoice{{Index: 0, FinishReason: "tool_calls", Message: openai.ChatMessage{
+			Role: "assistant", ToolCalls: []openai.ToolCallWire{{ID: mockToolCallID, Type: "function",
+				Function: openai.ToolCallFunction{Name: tc.Name, Arguments: tc.Arguments}}},
+		}}},
+		Usage: openai.Usage{PromptTokens: inputTokens, CompletionTokens: 1, TotalTokens: inputTokens + 1},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // streamOpenAI emits a deterministic OpenAI SSE stream. It returns as soon as

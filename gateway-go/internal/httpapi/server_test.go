@@ -18,7 +18,7 @@ import (
 func testServer(t *testing.T, keys []config.APIKey, maxBody int64) *Server {
 	t.Helper()
 	cfg := &config.Config{ListenAddr: ":0", APIKeys: keys, MaxBodyBytes: maxBody}
-	s := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil, nil)
+	s := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Deps{})
 	s.mux.HandleFunc("GET /v1/echo", func(w http.ResponseWriter, r *http.Request) {
 		mask, ok := RoleMaskFrom(r.Context())
 		if !ok {

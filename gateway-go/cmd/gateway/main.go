@@ -16,7 +16,9 @@ import (
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/compiler"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/deref"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/httpapi"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/offload"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider/openaicompat"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
@@ -70,7 +72,7 @@ func main() {
 	}
 	catalog.StartRefresher(rootCtx, cfg.CatalogRefresh)
 
-	store := session.NewRedisStore(cfg.RedisAddr, cfg.TaskTTL)
+	store := session.NewRedisStore(cfg.RedisAddr, cfg.TaskTTL, cfg.RefTTL)
 	defer store.Close()
 	selector := toolsel.NewSelector(toolsel.Config{
 		DefaultStrategy: cfg.DefaultStrategy, AllowOverrides: cfg.AllowOverrides,
@@ -78,7 +80,11 @@ func main() {
 	}, catalog, retriever, store, log)
 
 	comp := compiler.New(nil, "") // default volatile patterns, system-suffix placement
-	srv := httpapi.New(cfg, log, rtr, selector, comp)
+	off := offload.New(store, cfg.OffloadThreshold, cfg.OffloadPreviewChars, cfg.OffloadPreviewKeys)
+	loop := deref.New(cfg.DerefMaxHops, store, log)
+	srv := httpapi.New(cfg, log, httpapi.Deps{
+		Router: rtr, Selector: selector, Compiler: comp, Offloader: off, DerefLoop: loop,
+	})
 	srv.AddReadyCheck(httpapi.ReadyCheck{Name: "redis", Check: store.Ping})
 	srv.AddReadyCheck(httpapi.ReadyCheck{Name: "retrieval", Check: retrievalHealth(otelClient, cfg.RetrievalURL)})
 	log.Info("starting fluxcascade gateway",

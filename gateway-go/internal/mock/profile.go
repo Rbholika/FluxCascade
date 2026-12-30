@@ -25,6 +25,18 @@ type Profile struct {
 	PMidstreamCut float64 `json:"p_midstream_cut"` // probability of cutting mid-stream
 	Seed          int64   `json:"seed"`            // RNG seed for reproducibility
 	Script        string  `json:"script"`          // path to a scripted turn (STEP-15)
+	// ToolCall, when set, makes the mock emit this tool call instead of text on
+	// any turn whose request does NOT yet contain a tool result — so a scripted
+	// conversation emits (e.g.) flux_deref once, then plain text after the
+	// gateway feeds the resolved result back (STEP-11 deref-loop exercise).
+	ToolCall *ScriptedToolCall `json:"tool_call"`
+}
+
+// ScriptedToolCall is a tool call the mock emits. Arguments is a JSON string,
+// matching the OpenAI tool-call wire shape.
+type ScriptedToolCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
 }
 
 // DefaultProfile is a calm mock: a few tokens, no delay, no chaos.

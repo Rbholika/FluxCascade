@@ -22,7 +22,7 @@ func addr() string {
 }
 
 func TestRedisTaskToolsRoundTrip(t *testing.T) {
-	s := NewRedisStore(addr(), time.Minute)
+	s := NewRedisStore(addr(), time.Minute, time.Minute)
 	defer s.Close()
 	ctx := context.Background()
 	if err := s.Ping(ctx); err != nil {
@@ -48,5 +48,36 @@ func TestRedisTaskToolsRoundTrip(t *testing.T) {
 	}
 	if len(got) != len(want) || got[0].Name != want[0].Name || got[1].Source != "flux" {
 		t.Fatalf("round-trip mismatch: %+v", got)
+	}
+}
+
+func TestRedisRefRoundTripAndSessionScope(t *testing.T) {
+	s := NewRedisStore(addr(), time.Minute, time.Minute)
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.Ping(ctx); err != nil {
+		t.Skipf("no Redis at %s: %v", addr(), err)
+	}
+
+	content := []byte(`{"rows":[1,2,3]}`)
+	id := "deadbeefdeadbeef"
+
+	// Miss before write.
+	if _, _, found, err := s.GetRef(ctx, "s_a", id); err != nil || found {
+		t.Fatalf("expected clean ref miss; found=%v err=%v", found, err)
+	}
+	if err := s.PutRef(ctx, "s_a", id, content, "json"); err != nil {
+		t.Fatal(err)
+	}
+	got, ctype, found, err := s.GetRef(ctx, "s_a", id)
+	if err != nil || !found {
+		t.Fatalf("expected ref hit; found=%v err=%v", found, err)
+	}
+	if string(got) != string(content) || ctype != "json" {
+		t.Fatalf("ref round-trip mismatch: %q / %q", got, ctype)
+	}
+	// Another session cannot read it (T2): the key names s_a, not s_b.
+	if _, _, found, err := s.GetRef(ctx, "s_b", id); err != nil || found {
+		t.Fatalf("cross-session ref must be a miss; found=%v err=%v", found, err)
 	}
 }

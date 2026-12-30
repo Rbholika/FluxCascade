@@ -9,20 +9,63 @@
 //	                   stream_options.include_usage) has empty choices.
 package openai
 
+import "encoding/json"
+
 // ChatRequest is the subset of POST /v1/chat/completions we send/accept.
 type ChatRequest struct {
 	Model         string         `json:"model"`
 	Messages      []ChatMessage  `json:"messages"`
+	Tools         []Tool         `json:"tools,omitempty"`
 	Stream        bool           `json:"stream,omitempty"`
 	MaxTokens     *int           `json:"max_tokens,omitempty"`
 	Temperature   *float64       `json:"temperature,omitempty"`
 	StreamOptions *StreamOptions `json:"stream_options,omitempty"`
 }
 
-// ChatMessage is a text-only message (string content).
+// Tool is the OpenAI function-tool shape: {"type":"function","function":{...}}.
+type Tool struct {
+	Type     string       `json:"type"`
+	Function ToolFunction `json:"function"`
+}
+
+// ToolFunction holds the schema; Parameters is a JSON Schema object.
+type ToolFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+}
+
+// ChatMessage carries text content plus the tool-call fields needed to replay a
+// deref/search turn upstream (STEP-11): an assistant message may carry tool_calls
+// and a tool message carries a tool_call_id. Full tool-call transpilation (all
+// providers, golden round-trips) is STEP-12.
 type ChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string         `json:"role"`
+	Content    string         `json:"content"`
+	ToolCalls  []ToolCallWire `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
+}
+
+// ToolCallWire is a non-streamed assistant tool call: arguments is a JSON string.
+type ToolCallWire struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function ToolCallFunction `json:"function"`
+}
+
+// ToolCallFunction.Arguments is a JSON-encoded string, per the OpenAI format.
+type ToolCallFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// ToolCallDelta is a streamed tool-call fragment. The mock emits a complete call
+// in one chunk; accumulating fragments across chunks is STEP-12.
+type ToolCallDelta struct {
+	Index    int              `json:"index"`
+	ID       string           `json:"id,omitempty"`
+	Type     string           `json:"type,omitempty"`
+	Function ToolCallFunction `json:"function"`
 }
 
 // StreamOptions.IncludeUsage asks for a final usage-bearing chunk.
@@ -39,8 +82,9 @@ type Usage struct {
 
 // Delta is the incremental content on a streaming choice.
 type Delta struct {
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
+	Role      string          `json:"role,omitempty"`
+	Content   string          `json:"content,omitempty"`
+	ToolCalls []ToolCallDelta `json:"tool_calls,omitempty"`
 }
 
 // ChunkChoice is one choice inside a streaming chunk.

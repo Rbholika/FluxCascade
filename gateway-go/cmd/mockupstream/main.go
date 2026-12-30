@@ -80,6 +80,15 @@ func baseProfileFromEnv() mock.Profile {
 	if v, ok := atoi(os.Getenv("FLUX_MOCK_SEED")); ok {
 		p.Seed = int64(v)
 	}
+	// Script a tool call for the base profile (STEP-11): used to exercise the
+	// gateway's deref loop end-to-end, since the gateway does not forward the
+	// per-request X-Mock-Profile header to its upstream.
+	if name := os.Getenv("FLUX_MOCK_TOOL_CALL_NAME"); name != "" {
+		p.ToolCall = &mock.ScriptedToolCall{
+			Name:      name,
+			Arguments: getenv("FLUX_MOCK_TOOL_CALL_ARGS", "{}"),
+		}
+	}
 	return p
 }
 

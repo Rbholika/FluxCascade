@@ -59,6 +59,17 @@ func (s *stream) Next(ctx context.Context) (canonical.Event, error) {
 		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
 			return canonical.Event{Type: canonical.EventTextDelta, Text: chunk.Choices[0].Delta.Content}, nil
 		}
+		// A tool call in the delta. The mock sends a whole call in one chunk;
+		// accumulating argument fragments across chunks is STEP-12.
+		if len(chunk.Choices) > 0 && len(chunk.Choices[0].Delta.ToolCalls) > 0 {
+			tc := chunk.Choices[0].Delta.ToolCalls[0]
+			if tc.Function.Name != "" {
+				return canonical.Event{Type: canonical.EventToolCall, ToolCall: &canonical.ToolCall{
+					ID: tc.ID, OrigID: tc.ID, Name: tc.Function.Name,
+					Arguments: json.RawMessage(tc.Function.Arguments), // OpenAI arguments is a JSON string = object text
+				}}, nil
+			}
+		}
 		// A final usage chunk has empty choices and a populated usage object.
 		if chunk.Usage != nil {
 			return canonical.Event{Type: canonical.EventUsage, Usage: &canonical.Usage{
@@ -100,6 +111,18 @@ func EncodeEvent(ev canonical.Event, id, model string) ([]byte, error) {
 		return sseData(Chunk{
 			ID: id, Object: "chat.completion.chunk", Model: model,
 			Choices: []ChunkChoice{}, Usage: u,
+		})
+	case canonical.EventToolCall:
+		tc := ev.ToolCall
+		if tc == nil {
+			return nil, fmt.Errorf("tool_call event without a tool call")
+		}
+		return sseData(Chunk{
+			ID: id, Object: "chat.completion.chunk", Model: model,
+			Choices: []ChunkChoice{{Index: 0, Delta: Delta{ToolCalls: []ToolCallDelta{{
+				Index: 0, ID: tc.ID, Type: "function",
+				Function: ToolCallFunction{Name: tc.Name, Arguments: string(tc.Arguments)},
+			}}}}},
 		})
 	case canonical.EventError:
 		msg := "upstream error"

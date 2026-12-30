@@ -40,6 +40,59 @@ func drain(t *testing.T, es provider.EventStream) (text string, sawDone bool) {
 	}
 }
 
+// TestToolCallRoundTrip exercises the real EncodeRequest → mock → DecodeStream
+// path for tool calls (STEP-11): the mock emits a scripted flux_deref call until
+// the request carries the result for that call, then returns text. This is the
+// plumbing the gateway's deref loop rides on.
+func TestToolCallRoundTrip(t *testing.T) {
+	prof := mock.DefaultProfile()
+	prof.ToolCall = &mock.ScriptedToolCall{Name: "flux_deref", Arguments: `{"ref":"ref://abc"}`}
+	srv := httptest.NewServer(http.HandlerFunc(mock.OpenAIHandler(prof)))
+	defer srv.Close()
+	c := New("mock", srv.URL, "m", "", nil)
+
+	// Turn 1: no tool result yet → the mock emits the tool call.
+	es, err := c.Stream(context.Background(), userReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotCall *canonical.ToolCall
+	for {
+		ev, err := es.Next(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+		if ev.Type == canonical.EventToolCall {
+			gotCall = ev.ToolCall
+		}
+	}
+	es.Close()
+	if gotCall == nil || gotCall.Name != "flux_deref" {
+		t.Fatalf("expected a flux_deref tool call, got %+v", gotCall)
+	}
+	if string(gotCall.Arguments) != `{"ref":"ref://abc"}` {
+		t.Fatalf("arguments not decoded as object text: %s", gotCall.Arguments)
+	}
+
+	// Turn 2: feed back a tool result for the mock's call id → it returns text.
+	req2 := userReq()
+	req2.Messages = append(req2.Messages,
+		canonical.Message{Role: canonical.RoleAssistant, Parts: []canonical.Part{{Type: canonical.PartToolCall, ToolCall: &canonical.ToolCall{ID: "call_mock", Name: "flux_deref", Arguments: gotCall.Arguments}}}},
+		canonical.Message{Role: canonical.RoleTool, Parts: []canonical.Part{{Type: canonical.PartToolResult, ToolResult: &canonical.ToolResult{CallID: "call_mock", Content: "resolved body"}}}},
+	)
+	es2, err := c.Stream(context.Background(), req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := drain(t, es2)
+	if text == "" {
+		t.Fatal("expected text on the second turn once the result was fed back")
+	}
+}
+
 func TestStreamHTTPTest(t *testing.T) {
 	const canned = `data: {"id":"x","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"Hi"}}]}
 

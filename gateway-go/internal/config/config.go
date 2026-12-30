@@ -50,6 +50,13 @@ type Config struct {
 	AllowOverrides  bool          // FLUX_ALLOW_OVERRIDES: honor X-Flux-Strategy / X-Flux-Chaos
 	RetrieveK       int           // FLUX_RETRIEVE_K: top-k tools per selection
 	RetrieveMode    string        // FLUX_RETRIEVE_MODE (hybrid)
+
+	// Pointer offloading + deref (STEP-11).
+	OffloadThreshold    int           // FLUX_OFFLOAD_THRESHOLD_BYTES: tool results larger than this are offloaded (<=0 disables)
+	OffloadPreviewChars int           // FLUX_OFFLOAD_PREVIEW_CHARS
+	OffloadPreviewKeys  int           // FLUX_OFFLOAD_PREVIEW_KEYS
+	RefTTL              time.Duration // FLUX_REF_TTL: how long a ref lives in Redis
+	DerefMaxHops        int           // FLUX_DEREF_MAX_HOPS (D12, default 2)
 }
 
 // validStrategies / validModes gate the two config enums so a typo fails fast at
@@ -70,6 +77,12 @@ const (
 	defaultStrategy        = "per_task"
 	defaultRetrieveK       = 8
 	defaultRetrieveMode    = "hybrid"
+
+	defaultOffloadThreshold    = 4096 // bytes; a tool result over this is offloaded
+	defaultOffloadPreviewChars = 200
+	defaultOffloadPreviewKeys  = 12
+	defaultRefTTL              = 30 * time.Minute
+	defaultDerefMaxHops        = 2 // D12
 )
 
 // Defaults in code (CLAUDE.md convention).
@@ -105,6 +118,31 @@ func Load() (*Config, error) {
 		AllowOverrides:  parseBool(os.Getenv("FLUX_ALLOW_OVERRIDES")),
 		RetrieveK:       defaultRetrieveK,
 		RetrieveMode:    getenv("FLUX_RETRIEVE_MODE", defaultRetrieveMode),
+
+		OffloadThreshold:    defaultOffloadThreshold,
+		OffloadPreviewChars: defaultOffloadPreviewChars,
+		OffloadPreviewKeys:  defaultOffloadPreviewKeys,
+		RefTTL:              defaultRefTTL,
+		DerefMaxHops:        defaultDerefMaxHops,
+	}
+
+	for _, d := range []struct {
+		env  string
+		dst  *int
+		zero bool // allow zero (disables)
+	}{
+		{"FLUX_OFFLOAD_THRESHOLD_BYTES", &c.OffloadThreshold, true},
+		{"FLUX_OFFLOAD_PREVIEW_CHARS", &c.OffloadPreviewChars, false},
+		{"FLUX_OFFLOAD_PREVIEW_KEYS", &c.OffloadPreviewKeys, false},
+		{"FLUX_DEREF_MAX_HOPS", &c.DerefMaxHops, true},
+	} {
+		if v := os.Getenv(d.env); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 || (n == 0 && !d.zero) {
+				return nil, fmt.Errorf("%s: want a non-negative integer, got %q", d.env, v)
+			}
+			*d.dst = n
+		}
 	}
 
 	for _, d := range []struct {
@@ -127,6 +165,7 @@ func Load() (*Config, error) {
 	}{
 		{"FLUX_TASK_TTL", &c.TaskTTL},
 		{"FLUX_CATALOG_REFRESH", &c.CatalogRefresh},
+		{"FLUX_REF_TTL", &c.RefTTL},
 	} {
 		if v := os.Getenv(d.env); v != "" {
 			dur, err := time.ParseDuration(v)

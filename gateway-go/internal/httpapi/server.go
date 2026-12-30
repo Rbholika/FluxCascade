@@ -14,6 +14,8 @@ import (
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/compiler"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/deref"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/offload"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/toolsel"
 )
@@ -41,6 +43,18 @@ func RoleMaskFrom(ctx context.Context) (mask uint64, ok bool) {
 	return
 }
 
+// Deps are the request-path dependencies wired into the server. Each may be nil:
+// a nil Router drops the chat route (health/auth-only test servers); a nil
+// Selector drops /v1/tasks and skips selection; a nil Compiler skips prefix
+// compilation; a nil Offloader/DerefLoop skips offloading / runs a single hop.
+type Deps struct {
+	Router    *router.Router
+	Selector  *toolsel.Selector
+	Compiler  *compiler.Compiler
+	Offloader *offload.Offloader
+	DerefLoop *deref.Loop
+}
+
 // Server owns the HTTP server and its dependencies.
 type Server struct {
 	cfg     *config.Config
@@ -48,18 +62,17 @@ type Server struct {
 	rtr     *router.Router
 	sel     *toolsel.Selector
 	comp    *compiler.Compiler
+	off     *offload.Offloader
+	loop    *deref.Loop
 	mux     *http.ServeMux
 	ready   []ReadyCheck
 	httpSrv *http.Server
 }
 
-// New wires the mux, middleware chain and http.Server. It does not listen. rtr
-// may be nil (then the chat route is not registered — handy for tests that only
-// exercise health/auth); sel may be nil (then /v1/tasks is not registered and
-// the chat handler skips tool selection, keeping the STEP-04 passthrough path);
-// comp may be nil (then the chat handler skips prefix compilation).
-func New(cfg *config.Config, log *slog.Logger, rtr *router.Router, sel *toolsel.Selector, comp *compiler.Compiler) *Server {
-	s := &Server{cfg: cfg, log: log, rtr: rtr, sel: sel, comp: comp, mux: http.NewServeMux()}
+// New wires the mux, middleware chain and http.Server. It does not listen.
+func New(cfg *config.Config, log *slog.Logger, d Deps) *Server {
+	s := &Server{cfg: cfg, log: log, rtr: d.Router, sel: d.Selector, comp: d.Compiler,
+		off: d.Offloader, loop: d.DerefLoop, mux: http.NewServeMux()}
 	s.routes()
 	s.httpSrv = &http.Server{
 		Addr:    cfg.ListenAddr,

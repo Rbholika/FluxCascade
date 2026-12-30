@@ -16,7 +16,7 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-08 | done | 9627365 | progress/STEP-08.md | hybrid RRF + in-query RBAC; M1 hybrid recall@5 0.687, M10=0; DAY-2 checkpoint |
 | STEP-09 | done | see git log | progress/STEP-09.md | 4 strategies + Redis task sets + /v1/tasks + /v1/catalog; role re-check; per_task reuse verified |
 | STEP-10 | done | see git log | progress/STEP-10.md | canonical-JSON schemas + stable prefix hash; volatile values moved to tail; per_task same hash, per_turn differs |
-| STEP-11 | todo | | | day-3 checkpoint after this |
+| STEP-11 | done | see git log | progress/STEP-11.md | content-addressed offloading + bounded flux_deref loop (max 2 hops); cross-session denial (T2); deref never adds tools (T3); search_tools adds; X-Flux-Offloaded-Bytes + deref.loop span verified |
 | STEP-12 | todo | | | |
 | STEP-13 | todo | | | |
 | STEP-14 | todo | | | HUMAN CHECKPOINT (limits, Ollama) + day-4 |

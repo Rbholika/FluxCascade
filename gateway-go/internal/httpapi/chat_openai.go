@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/deref"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/offload"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/toolsel"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/transpile/openai"
@@ -62,6 +66,23 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		toolsSent = len(sel.Tools)
 	}
 
+	// Pointer offloading (STEP-11): replace oversized tool results in the history
+	// with ref projections before compiling, so the big bytes never reach the
+	// prefix and the model reads them on demand via flux_deref. When offloading is
+	// on, flux_deref is added to the tool set (docs/03 §3.7); role is already
+	// enforced (it is a flux tool the policy keeps).
+	var offloadedBytes int
+	if s.off != nil && s.off.Enabled() {
+		ores, oerr := s.off.Apply(r.Context(), req)
+		if oerr != nil {
+			s.log.Warn("offload failed", "request_id", RequestIDFrom(r.Context()), "err", oerr.Error())
+			s.writeError(w, http.StatusServiceUnavailable, "retrieval_unavailable", "offload store unavailable: "+oerr.Error())
+			return
+		}
+		offloadedBytes = ores.BytesOffloaded
+		req.Tools = append(req.Tools, offload.DerefTool())
+	}
+
 	// Context compiler (STEP-10): sort tools, canonicalize schemas, move volatile
 	// values out of the cacheable prefix, and fingerprint it. The hash is stable
 	// across turns of a task whenever the tool set + static system are unchanged.
@@ -77,8 +98,40 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		prefixHash = info.Short()
 	}
 
+	toolsSent = len(req.Tools) // the set actually sent upstream (incl. flux tools)
+
+	// writeHeaders sets the X-Flux-* response headers from the first hop's routing
+	// result. It runs only after the first upstream event (D11): X-Flux-Provider
+	// is then truthful and failover-before-first-byte still holds.
+	h := w.Header()
+	writeHeaders := func(result router.Result) {
+		h.Set(telemetry.HdrSessionID, sid)
+		h.Set(telemetry.HdrProvider, result.Provider)
+		h.Set(telemetry.HdrFailover, strconv.Itoa(result.Failover))
+		h.Set(telemetry.HdrAttempts, result.Attempts)
+		if strategy != "" {
+			h.Set(telemetry.HdrStrategy, strategy)
+		}
+		h.Set(telemetry.HdrToolsSent, strconv.Itoa(toolsSent))
+		if prefixHash != "" {
+			h.Set(telemetry.HdrPrefixHash, prefixHash)
+		}
+		if offloadedBytes > 0 {
+			h.Set(telemetry.HdrOffloadedBytes, strconv.Itoa(offloadedBytes))
+		}
+		if tid := telemetry.TraceIDFromContext(r.Context()); tid != "" {
+			h.Set(telemetry.HdrTraceID, tid)
+		}
+	}
+
 	// r.Context() carries the gateway.request span and is cancelled when the
 	// client disconnects, which cancels the upstream call (requirement 4).
+	if s.loop != nil {
+		s.serveWithLoop(r, w, req, writeHeaders, strategy)
+		return
+	}
+
+	// Legacy single-shot path (no deref loop wired, e.g. passthrough tests).
 	es, result, err := s.rtr.Route(r.Context(), req)
 	if err != nil {
 		s.log.Warn("all providers failed",
@@ -90,30 +143,116 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer es.Close()
-
-	// Write X-Flux-* headers only now, after the first upstream event arrived,
-	// so X-Flux-Provider is truthful and D11 failover-before-first-byte holds.
-	h := w.Header()
-	h.Set(telemetry.HdrSessionID, sid)
-	h.Set(telemetry.HdrProvider, result.Provider)
-	h.Set(telemetry.HdrFailover, strconv.Itoa(result.Failover))
-	h.Set(telemetry.HdrAttempts, result.Attempts)
-	if strategy != "" {
-		h.Set(telemetry.HdrStrategy, strategy)
-	}
-	h.Set(telemetry.HdrToolsSent, strconv.Itoa(toolsSent))
-	if prefixHash != "" {
-		h.Set(telemetry.HdrPrefixHash, prefixHash)
-	}
-	if tid := telemetry.TraceIDFromContext(r.Context()); tid != "" {
-		h.Set(telemetry.HdrTraceID, tid)
-	}
-
+	writeHeaders(result)
 	if req.Stream {
 		s.streamToOpenAIClient(r.Context(), w, es)
 		return
 	}
 	s.completeToOpenAIClient(r.Context(), w, es)
+}
+
+// serveWithLoop runs the bounded deref/search loop (STEP-11). The loop owns the
+// upstream calls; headers are written on the first hop via writeHeaders, text
+// streams through forward, and any client tool calls from the final hop are
+// emitted after. A final SSE comment reports the hop count.
+func (s *Server) serveWithLoop(r *http.Request, w http.ResponseWriter, req *canonical.Request,
+	writeHeaders func(router.Result), strategy string) {
+	ctx := r.Context()
+
+	// search_tools is only live under core_plus_search (the only strategy that
+	// adds tools mid-task). Deref-only tasks pass nil.
+	var searchFn deref.SearchFunc
+	if s.sel != nil && strategy == "core_plus_search" {
+		mask, _ := RoleMaskFrom(ctx)
+		offloadOn := s.off != nil && s.off.Enabled()
+		searchFn = func(ctx context.Context, query string, k int) ([]canonical.Tool, error) {
+			merged, err := s.sel.AppendSearchResults(ctx, req.SessionID, req.TaskID, query, toolsel.Caller{Mask: mask}, k)
+			if err != nil {
+				return nil, err
+			}
+			if offloadOn {
+				merged = append(merged, offload.DerefTool()) // keep flux_deref available next hop
+			}
+			return merged, nil
+		}
+	}
+
+	stream := req.Stream
+	flusher, _ := w.(http.Flusher)
+	headersWritten := false
+	onFirst := func(result router.Result) {
+		writeHeaders(result)
+		if stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		headersWritten = true
+	}
+
+	// forward handles text/usage events. Streaming writes SSE as they arrive;
+	// non-streaming accumulates for a single JSON response.
+	var content string
+	var usage *canonical.Usage
+	forward := func(ev canonical.Event) {
+		if stream {
+			if b, encErr := openai.EncodeEvent(ev, respID, "flux"); encErr == nil && len(b) > 0 {
+				_, _ = w.Write(b)
+				flushIf(flusher)
+			}
+			return
+		}
+		switch ev.Type {
+		case canonical.EventTextDelta:
+			content += ev.Text
+		case canonical.EventUsage:
+			usage = ev.Usage
+		}
+	}
+
+	res, err := s.loop.Run(ctx, req, s.rtr, onFirst, forward, searchFn)
+	if err != nil {
+		if !headersWritten {
+			// Hop-0 failure: nothing sent yet, so a clean 503.
+			s.log.Warn("all providers failed", "request_id", RequestIDFrom(ctx), "attempts", res.First.Attempts, "err", err.Error())
+			s.writeError(w, http.StatusServiceUnavailable, "all_providers_failed", "all providers failed: "+res.First.Attempts)
+			return
+		}
+		// Mid-stream failure after the body started: no failover (D11).
+		s.log.Warn("deref loop error after first byte", "request_id", RequestIDFrom(ctx), "err", err.Error())
+		if stream {
+			if b, encErr := openai.EncodeEvent(canonical.Event{Type: canonical.EventError, Err: err}, respID, "flux"); encErr == nil {
+				_, _ = w.Write(b)
+				flushIf(flusher)
+			}
+		}
+		return
+	}
+
+	if stream {
+		// Emit any final-hop client tool calls, then a hop-count comment.
+		for i := range res.ClientToolCalls {
+			tc := res.ClientToolCalls[i]
+			if b, encErr := openai.EncodeEvent(canonical.Event{Type: canonical.EventToolCall, ToolCall: &tc}, respID, "flux"); encErr == nil {
+				_, _ = w.Write(b)
+			}
+		}
+		// Hop-count comment before [DONE], so a client that stops at [DONE] still sees it.
+		fmt.Fprintf(w, ": flux deref_hops=%d\n\n", res.Hops)
+		io.WriteString(w, "data: [DONE]\n\n")
+		flushIf(flusher)
+		return
+	}
+
+	// Non-streaming: assemble one completion. (Tool calls in a non-streamed
+	// response get full fidelity in STEP-12; here text is the common case.)
+	resp := openai.CompletionResponse{
+		ID: respID, Object: "chat.completion", Model: "flux",
+		Choices: []openai.RespChoice{{Index: 0, Message: openai.ChatMessage{Role: "assistant", Content: content}, FinishReason: "stop"}},
+	}
+	if usage != nil {
+		resp.Usage = openai.Usage{PromptTokens: usage.InputTokens, CompletionTokens: usage.OutputTokens, TotalTokens: usage.InputTokens + usage.OutputTokens}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) streamToOpenAIClient(ctx context.Context, w http.ResponseWriter, es provider.EventStream) {

@@ -21,19 +21,22 @@ import (
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
 )
 
-// RedisStore implements the task tool-set store over Redis. Refs/snapshots
-// (the rest of the LLD §3.3 Store interface) arrive in STEP-11/STEP-13.
+// RedisStore implements the task tool-set store and the content-addressed ref
+// store over Redis. Snapshots (the rest of the LLD §3.3 Store interface) arrive
+// in STEP-13.
 type RedisStore struct {
 	rdb     *redis.Client
 	taskTTL time.Duration
+	refTTL  time.Duration
 }
 
 // NewRedisStore builds a store against addr (host:port). It does not dial until
 // the first command (go-redis connects lazily); call Ping for a readiness probe.
-func NewRedisStore(addr string, taskTTL time.Duration) *RedisStore {
+func NewRedisStore(addr string, taskTTL, refTTL time.Duration) *RedisStore {
 	return &RedisStore{
 		rdb:     redis.NewClient(&redis.Options{Addr: addr}),
 		taskTTL: taskTTL,
+		refTTL:  refTTL,
 	}
 }
 
@@ -84,4 +87,46 @@ func (s *RedisStore) PutTaskTools(ctx context.Context, sessionID, taskID string,
 		return err
 	}
 	return s.rdb.Set(ctx, taskKey(sessionID, taskID), b, s.taskTTL).Err()
+}
+
+// refKey matches docs/04 §4.5: flux:ref:{session}:{hash16}. The id is the first
+// 16 hex chars of the content's SHA-256 (set by the offloader), so it is
+// content-addressed — the same bytes always map to the same key (idempotent
+// across turns, keeping the prefix stable) and the id has no enumeration value
+// (T2). The session is part of the key, so a ref from another session is simply
+// absent (cross-session deref → not found, T2).
+func refKey(sessionID, id string) string { return "flux:ref:" + sessionID + ":" + id }
+
+type refRecord struct {
+	Content string `json:"content"`
+	CType   string `json:"ctype"`
+}
+
+// PutRef stores raw tool-output bytes under its content hash, namespaced by
+// session, with the ref TTL. id is supplied by the offloader (which computes the
+// hash while building the projection) so the stored key and the projection agree.
+func (s *RedisStore) PutRef(ctx context.Context, sessionID, id string, content []byte, ctype string) error {
+	b, err := json.Marshal(refRecord{Content: string(content), CType: ctype})
+	if err != nil {
+		return err
+	}
+	return s.rdb.Set(ctx, refKey(sessionID, id), b, s.refTTL).Err()
+}
+
+// GetRef resolves a ref within one session. found is false for a miss, including
+// a ref created in a different session (its key names that other session), which
+// is how cross-session deref is denied structurally (T2).
+func (s *RedisStore) GetRef(ctx context.Context, sessionID, id string) (content []byte, ctype string, found bool, err error) {
+	b, err := s.rdb.Get(ctx, refKey(sessionID, id)).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, "", false, nil
+	}
+	if err != nil {
+		return nil, "", false, err
+	}
+	var rec refRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return nil, "", false, nil
+	}
+	return []byte(rec.Content), rec.CType, true, nil
 }
