@@ -11,7 +11,7 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-03 | done | 8b256d2 | progress/STEP-03.md | canonical model, Provider iface, mock upstreams |
 | STEP-04 | done | e10de98 | progress/STEP-04.md | traced passthrough + X-Flux headers; DAY-1 checkpoint |
 | STEP-05 | done | see git log | progress/STEP-05.md | SQL migrations + idempotent migrate runner |
-| STEP-06 | todo | | | HUMAN CHECKPOINT (MCP list + label 30) |
+| STEP-06 | done | see git log | progress/STEP-06.md | real catalog (129) + distractors (258) + 150 queries; CP1/2/3 cleared; human-check 30/30 |
 | STEP-07 | todo | | | |
 | STEP-08 | todo | | | day-2 checkpoint after this |
 | STEP-09 | todo | | | |

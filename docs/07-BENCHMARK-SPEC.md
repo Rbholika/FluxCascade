@@ -36,7 +36,13 @@ error.
 |---|---|---|---|
 | Real MCP tools | public MCP servers' tool definitions (see STEP-06 for the list and how to extract) | all tools from ~8-12 servers | `synthetic: false`, source_url, license |
 | Distractors | template generator, near-duplicates of real tools (similar names/verbs/params), seeded | enough to reach a catalog of a few hundred tools | `synthetic: true` |
-| Query set | Gemini free tier generation in small batches → gold tools; 30 hand-checked by Richa | ~150 | `synthetic: true`, `human_checked` |
+| Query set | Gemini free tier generation in small batches → gold tools; 30 hand-checked | ~150 | `synthetic: true`, `human_checked` |
+
+**Query-set label provenance.** Labels LLM-generated (generator model recorded);
+30-row seeded sample fully reviewed by Ritwik with gold-tool descriptions and
+look-alikes side by side. Human-check agreement: **30/30 = 1.000 (95% Wilson
+[0.886, 1.000])**, reported next to M1/M2 so the reader knows the gold labels were
+audited, not taken on faith.
 | Agent tasks | hand-written DevIntel-style scenarios (log triage, PR lookup, incident notes), scripted mock MCP tool outputs incl. large outputs | 20-40 tasks, 3-8 turns each | `synthetic: true` |
 
 **Bias guard (M2).** The query set is written by a generator LLM (recorded in
