@@ -17,6 +17,8 @@ dependencies = [
     "psycopg[binary]",
     "pydantic",
     "httpx",
+    "psutil",      # cross-platform RSS for the startup log (no /proc on Windows)
+    "pyyaml",      # read evals/config/datasets.yaml in the seed loader
 ]
 
 # Package dir "retrieval/" is auto-detected because it matches the project name.

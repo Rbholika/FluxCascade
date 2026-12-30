@@ -12,7 +12,7 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-04 | done | e10de98 | progress/STEP-04.md | traced passthrough + X-Flux headers; DAY-1 checkpoint |
 | STEP-05 | done | see git log | progress/STEP-05.md | SQL migrations + idempotent migrate runner |
 | STEP-06 | done | see git log | progress/STEP-06.md | real catalog (129) + distractors (258) + 150 queries; CP1/2/3 cleared; human-check 30/30 |
-| STEP-07 | todo | | | |
+| STEP-07 | done | see git log | progress/STEP-07.md | ONNX embeddings (bge-small, 384-d) + idempotent seed (258 tools); RSS 222 MiB |
 | STEP-08 | todo | | | day-2 checkpoint after this |
 | STEP-09 | todo | | | |
 | STEP-10 | todo | | | |

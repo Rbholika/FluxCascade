@@ -8,6 +8,16 @@ seed: 42
 # (longest current id is well under 64).
 server_aliases: {}
 
+# Generic, broadly-useful tools always kept in the prompt by the core_plus_search
+# strategy (STEP later). Qualified ids; must exist in the real catalog. is_core is
+# set from this list at seed time.
+core_tools:
+  - fetch__fetch
+  - brave-search__brave_web_search
+  - filesystem__read_text_file
+  - time__get_current_time
+  - git__git_status
+
 catalog:
   # Keep synthetic tools at most this fraction of the whole catalog, so recall
   # numbers are not dominated by easy synthetic rows. Distractor count is derived:

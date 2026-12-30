@@ -90,7 +90,7 @@ migrate: ## Apply sql/ migrations (idempotent)
 	bash scripts/migrate.sh
 
 seed: ## load tools + embeddings (STEP-07)
-	@echo "not yet: defined in STEP-07"
+	$(VENV_PY) -m retrieval.seed
 
 run-gw: ## Run the gateway natively (STEP-02)
 	cd gateway-go && go run ./cmd/gateway
@@ -99,7 +99,7 @@ run-mock: ## Run the mock upstreams natively (:8081 OpenAI, :8082 Anthropic)
 	cd gateway-go && go run ./cmd/mockupstream
 
 run-ret: ## run retrieval service natively (STEP-07)
-	@echo "not yet: defined in STEP-07"
+	$(VENV_PY) -m uvicorn retrieval.app:app --host 127.0.0.1 --port 8090
 
 test-int: ## integration tests (STEP-13)
 	@echo "not yet: defined in STEP-13"
