@@ -42,6 +42,22 @@ func (s *memStore) GetRef(_ context.Context, session, id string) ([]byte, string
 	return c, s.ct[session+"|"+id], ok, nil
 }
 
+// failingStore makes every ref operation fail, standing in for a Redis outage.
+type failingStore struct{}
+
+func (failingStore) PutRef(context.Context, string, string, []byte, string) error {
+	return errFailStore
+}
+func (failingStore) GetRef(context.Context, string, string) ([]byte, string, bool, error) {
+	return nil, "", false, errFailStore
+}
+
+var errFailStore = errorString("ref store down")
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }
+
 // scriptProvider returns one scripted hop of events per Stream call.
 type scriptProvider struct {
 	hops [][]canonical.Event
@@ -105,6 +121,56 @@ func TestChat_OffloadsLargeToolResult(t *testing.T) {
 		if string(c) != big {
 			t.Fatal("stored ref content != original")
 		}
+	}
+}
+
+// TestChat_OffloadDegradesWhenStoreDown proves the accepted degradation: when
+// the ref store is down, the request is served without offloading (200, no
+// X-Flux-Offloaded-Bytes, no flux_deref) instead of failing (docs/03 §3.7).
+func TestChat_OffloadDegradesWhenStoreDown(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sdktrace.NewSimpleSpanProcessor(exp)))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() { otel.SetTracerProvider(noopotel.NewTracerProvider()) })
+
+	cfg := &config.Config{ListenAddr: ":0", APIKeys: []config.APIKey{{Key: "devkey", Mask: 1}}, MaxBodyBytes: 1 << 20}
+	store := failingStore{}
+	p := &scriptProvider{hops: [][]canonical.Event{{textEvent("ok")}}}
+	srv := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Deps{
+		Router:    router.New(p),
+		Offloader: offload.New(store, 100, 0, 0),
+		DerefLoop: deref.New(2, store, nil),
+	})
+
+	big := strings.Repeat("Z", 5000)
+	body := `{"model":"flux","stream":false,"messages":[` +
+		`{"role":"user","content":"summarize"},` +
+		`{"role":"tool","tool_call_id":"call_1","content":"` + big + `"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer devkey")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("store down should degrade, not fail; got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Flux-Offloaded-Bytes"); got != "" {
+		t.Fatalf("degraded request must not report offloaded bytes, got %q", got)
+	}
+	if got := rec.Header().Get("X-Flux-Tools-Sent"); got != "0" {
+		t.Fatalf("flux_deref must not be added when degraded; X-Flux-Tools-Sent=%q", got)
+	}
+	var degraded bool
+	for _, sp := range exp.GetSpans() {
+		for _, a := range sp.Attributes {
+			if a.Key == attribute.Key("flux.degraded") && a.Value.AsBool() {
+				degraded = true
+			}
+		}
+	}
+	if !degraded {
+		t.Fatal("expected a span with flux.degraded=true")
 	}
 }
 

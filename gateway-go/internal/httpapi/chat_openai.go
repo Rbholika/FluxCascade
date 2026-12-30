@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"strconv"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/deref"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/offload"
@@ -73,14 +76,22 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// enforced (it is a flux tool the policy keeps).
 	var offloadedBytes int
 	if s.off != nil && s.off.Enabled() {
-		ores, oerr := s.off.Apply(r.Context(), req)
+		// Apply on a clone so a mid-way store failure can't leave the request
+		// half-offloaded (projections whose refs we'd then never expose).
+		work := req.Clone()
+		ores, oerr := s.off.Apply(r.Context(), work)
 		if oerr != nil {
-			s.log.Warn("offload failed", "request_id", RequestIDFrom(r.Context()), "err", oerr.Error())
-			s.writeError(w, http.StatusServiceUnavailable, "retrieval_unavailable", "offload store unavailable: "+oerr.Error())
-			return
+			// Accepted degradation (docs/03 §3.7): ref store (Redis) down →
+			// serve this request without offloading and without flux_deref
+			// rather than fail it. Flag it so it's visible in logs and traces.
+			s.log.Warn("offload store unavailable; serving without offloading (degraded)",
+				"request_id", RequestIDFrom(r.Context()), "err", oerr.Error())
+			trace.SpanFromContext(r.Context()).SetAttributes(attribute.Bool("flux.degraded", true))
+		} else {
+			req = work
+			offloadedBytes = ores.BytesOffloaded
+			req.Tools = append(req.Tools, offload.DerefTool())
 		}
-		offloadedBytes = ores.BytesOffloaded
-		req.Tools = append(req.Tools, offload.DerefTool())
 	}
 
 	// Context compiler (STEP-10): sort tools, canonicalize schemas, move volatile
