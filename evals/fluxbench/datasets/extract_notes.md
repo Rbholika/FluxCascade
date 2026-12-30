@@ -15,7 +15,7 @@ models.list; gemini-2.0-flash is retired). **Bias guard (docs/07 §7.2):** M2
 never the generator.
 
 **Label provenance:** Labels LLM-generated (generator model recorded); 30-row seeded
-sample fully reviewed by Ritwik with gold-tool descriptions and look-alikes side by
+sample drafted by an LLM (Claude) and fully reviewed by Ritwik with gold-tool descriptions and look-alikes side by
 side. Human-check agreement: 30/30 = 1.000 (95% Wilson [0.886, 1.000]).
 
 ## Equivalence groups (scoring)

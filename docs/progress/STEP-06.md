@@ -33,7 +33,7 @@
 - **Param-description fidelity:** tool-level descriptions are verbatim; inputSchema *param* descriptions stay transcribed because some are runtime-assembled in source (e.g. filesystem `pathField` appends `PATH_RULE`) and don't feed retrieval (D18). Documented in `extract_notes.md`.
 
 ## Label provenance
-Labels LLM-generated (generator model recorded); 30-row seeded sample fully reviewed by Ritwik with gold-tool descriptions and look-alikes side by side. Recorded in `queries.jsonl` metadata, `extract_notes.md`, and docs/07 §7.2.
+Labels LLM-generated (generator model recorded); 30-row seeded sample drafted by an LLM (Claude) and fully reviewed by Ritwik with gold-tool descriptions and look-alikes side by side. Recorded in `queries.jsonl` metadata, `extract_notes.md`, and docs/07 §7.2.
 
 ## Teach-back
 1. **Why distractors at 50%.** Hard negatives (near-duplicate names/verbs/params) are what make recall@k meaningful; a catalog of only real tools over-states retrieval because there's nothing to confuse it with.

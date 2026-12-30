@@ -64,7 +64,7 @@ The error body follows the **client's** format (OpenAI-style `{"error":{...}}` o
 // request
 { "query": "list open PRs for repo", "role_mask": 1, "k": 8,
   "mode": "hybrid", "candidate_depth": 50 }
-// mode: hybrid | bm25 | fts | vector
+// mode: hybrid | bm25 | fts_and | fts_or | vector
 // response
 { "tools": [ {"name": "github__list_pull_requests", "description": "…",
               "input_schema": {}, "rrf": 0.0, "lex_rank": 1, "vec_rank": 2} ],

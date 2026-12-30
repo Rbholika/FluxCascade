@@ -12,10 +12,11 @@ __pycache__/
 venv/
 .ruff_cache/
 .pytest_cache/
-# Bench output (keep folder)
+# Bench output: scratch runs are ignored; published/ is tracked evidence.
 evals/results/*.jsonl
 evals/results/*.csv
 !evals/results/.gitkeep
+!evals/results/published/
 # Model caches
 .fastembed_cache/
 # OS / editors

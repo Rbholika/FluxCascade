@@ -46,7 +46,7 @@ def test_no_unauthorized_tool_ever_returned(conn, embedder):
 def test_admin_only_tool_absent_for_developer(conn, embedder):
     s = get_settings()
     developer, admin = 1 << 0, 1 << 2
-    kw = {"query": "delete a file permanently", "k": 10, "mode": "fts",
+    kw = {"query": "delete a file permanently", "k": 10, "mode": "fts_and",
           "candidate_depth": 50, "settings": s}
     dev_names = {t["name"] for t in retrieve(conn, embedder, role_mask=developer, **kw)[0]}
     admin_names = {t["name"] for t in retrieve(conn, embedder, role_mask=admin, **kw)[0]}

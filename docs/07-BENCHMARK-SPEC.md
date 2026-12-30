@@ -5,7 +5,7 @@ flux-bench produces **every** number FluxCascade claims. Nothing in README or re
 ## 7.1 Metrics
 | ID | Metric | Definition | Ground truth | Upstream | Fills |
 |---|---|---|---|---|---|
-| M1 | Retrieval recall@5 (+ MRR) | share of queries whose gold tool(s) appear in top-5; four modes: `fts`, `bm25`, `vector`, `hybrid` | `queries.jsonl` gold_tools | none (local) | Table A |
+| M1 | Retrieval recall@5 (+ MRR) | share of queries whose gold tool(s) appear in top-5; five modes: `fts_and`, `fts_or`, `bm25`, `vector`, `hybrid` | `queries.jsonl` gold_tools | none (local) | Table A |
 | M2 | Tool-selection F1 | precision/recall of the tool calls the model makes vs gold calls, `full_catalog` vs Tool-RAG (`per_task`) | task scripts' expected calls | Gemini or Groq free tier (small N) | Table A |
 | M3 | Input tokens per task | sum of provider-reported input tokens over all turns; secondary: prefix-hash change rate (share of turns whose prefix changed) | usage fields | mock (mock tokens) + real subset | Table B |
 | M4 | Cost per task (list-price equivalent) | Σ tokens × published paid price per model, **labeled list-price equivalent, $0 actually spent** | usage fields + price table in config with source URL and date | same as M3 | Table B |
@@ -39,7 +39,7 @@ error.
 | Query set | Gemini free tier generation in small batches → gold tools; 30 hand-checked | ~150 | `synthetic: true`, `human_checked` |
 
 **Query-set label provenance.** Labels LLM-generated (generator model recorded);
-30-row seeded sample fully reviewed by Ritwik with gold-tool descriptions and
+30-row seeded sample drafted by an LLM (Claude) and fully reviewed by Ritwik with gold-tool descriptions and
 look-alikes side by side. Human-check agreement: **30/30 = 1.000 (95% Wilson
 [0.886, 1.000])**, reported next to M1/M2 so the reader knows the gold labels were
 audited, not taken on faith.
@@ -94,7 +94,8 @@ Fixed seeds; config hash in every row; result file name `<date>_<scenario>_<sha>
 **Table A — Retrieval & selection** (on a synthetic N-query / N-task benchmark)
 | Mode / condition | recall@5 | MRR | F1 | unauthorized visible |
 |---|---|---|---|---|
-| fts (ts_rank_cd) | TBD | TBD | – | TBD |
+| fts_and (ts_rank_cd, AND) | TBD | TBD | – | TBD |
+| fts_or (ts_rank_cd, OR) | TBD | TBD | – | TBD |
 | bm25 | TBD | TBD | – | TBD |
 | vector | TBD | TBD | – | TBD |
 | hybrid RRF | TBD | TBD | – | TBD |

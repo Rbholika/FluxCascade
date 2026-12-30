@@ -1,6 +1,6 @@
 """Hybrid tool retrieval with authorization inside the query (D9, D13, D18).
 
-Four modes: fts | bm25 | vector | hybrid. The RBAC predicate
+Five modes: fts_and | fts_or | bm25 | vector | hybrid. The RBAC predicate
 `(role_mask & $mask) <> 0` appears in EVERY ranking CTE — authorization is
 structural, never a Python post-filter, so an unauthorized tool cannot be ranked
 in the first place (let alone returned). hybrid fuses a lexical and a vector
@@ -30,8 +30,8 @@ from .db import to_pgvector
 from .embed import Embedder
 from .settings import Settings
 
-Mode = Literal["fts", "bm25", "vector", "hybrid"]
-MODES: tuple[Mode, ...] = ("fts", "bm25", "vector", "hybrid")
+Mode = Literal["fts_and", "fts_or", "bm25", "vector", "hybrid"]
+MODES: tuple[Mode, ...] = ("fts_and", "fts_or", "bm25", "vector", "hybrid")
 
 
 class Bm25Unavailable(Exception):
@@ -53,12 +53,27 @@ def rrf_fuse(candidates: list[dict], k: int, limit: int) -> list[dict]:
 
 # ---- SQL (RBAC predicate in every CTE) -------------------------------------
 
-_LEX_FTS = """
+# fts_and: websearch_to_tsquery → every term required (AND). Weak on NL queries
+# that don't share all tokens with a tool's text, but a clean baseline.
+_LEX_FTS_AND = """
 lex AS (
   SELECT id, row_number() OVER (ORDER BY ts_rank_cd(tsv, q) DESC, name) AS r
   FROM tools, websearch_to_tsquery('english', %(q)s) q
   WHERE tsv @@ q AND (role_mask & %(mask)s) <> 0
   ORDER BY ts_rank_cd(tsv, q) DESC, name
+  LIMIT %(depth)s
+)"""
+
+# fts_or: same lexemes (stopwords removed + stemmed by the 'english' config via
+# websearch_to_tsquery), but OR instead of AND — swap the '&' operators for '|'.
+# A fairer lexical baseline: a tool matches if it shares ANY query term.
+_LEX_FTS_OR = """
+lex AS (
+  SELECT t.id, row_number() OVER (ORDER BY ts_rank_cd(t.tsv, q.q) DESC, t.name) AS r
+  FROM tools t,
+       (SELECT replace(websearch_to_tsquery('english', %(q)s)::text, '&', '|')::tsquery AS q) q
+  WHERE t.tsv @@ q.q AND (t.role_mask & %(mask)s) <> 0
+  ORDER BY ts_rank_cd(t.tsv, q.q) DESC, t.name
   LIMIT %(depth)s
 )"""
 
@@ -97,14 +112,17 @@ def _sql_for(mode: Mode, bm25_lex: bool) -> str:
     as the step requires — FTS alone is a weak baseline (websearch AND-semantics)."""
     lex_union = "SELECT id, r, 'lex' AS src FROM lex"
     vec_union = "SELECT id, r, 'vec' AS src FROM vec"
-    if mode == "fts":
-        return "WITH " + _LEX_FTS + _SELECT.format(union=lex_union)
+    if mode == "fts_and":
+        return "WITH " + _LEX_FTS_AND + _SELECT.format(union=lex_union)
+    if mode == "fts_or":
+        return "WITH " + _LEX_FTS_OR + _SELECT.format(union=lex_union)
     if mode == "bm25":
         return "WITH " + _LEX_BM25 + _SELECT.format(union=lex_union)
     if mode == "vector":
         return "WITH " + _VEC + _SELECT.format(union=vec_union)
-    # hybrid: BM25 (preferred) or FTS lexical arm, fused with the vector arm.
-    lex = _LEX_BM25 if bm25_lex else _LEX_FTS
+    # hybrid: BM25 (preferred) or FTS-AND lexical arm, fused with the vector arm.
+    # (Hybrid's lexical arm is unchanged by the fts_or addition.)
+    lex = _LEX_BM25 if bm25_lex else _LEX_FTS_AND
     return ("WITH " + lex + "," + _VEC
             + _SELECT.format(union=f"{lex_union} UNION ALL {vec_union}"))
 
@@ -119,7 +137,8 @@ def retrieve(conn: psycopg.Connection, embedder: Embedder, *, query: str, role_m
              k: int, mode: Mode, candidate_depth: int, settings: Settings) -> tuple[list[dict], float, float]:
     """Run one retrieval. Returns (tools, embed_seconds, sql_seconds). The caller
     validates role_mask != 0 and the mode. bm25 uses pg_search; hybrid's lexical
-    CTE uses fts (portable), so hybrid works with or without pg_search."""
+    CTE uses bm25 (or fts_and as a portable fallback), so it works with or without
+    pg_search."""
     import time
 
     bm25_ok = bm25_available(conn)
@@ -128,7 +147,7 @@ def retrieve(conn: psycopg.Connection, embedder: Embedder, *, query: str, role_m
 
     params: dict = {"mask": role_mask, "depth": candidate_depth}
     embed_s = 0.0
-    if mode in ("fts", "bm25", "hybrid"):
+    if mode in ("fts_and", "fts_or", "bm25", "hybrid"):
         params["q"] = query
     if mode in ("vector", "hybrid"):
         t0 = time.perf_counter()

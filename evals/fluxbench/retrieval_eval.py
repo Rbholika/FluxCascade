@@ -26,7 +26,7 @@ QUERIES_PATH = catalog.DATA_DIR / "queries.jsonl"
 DISTRACTORS_PATH = catalog.DATA_DIR / "distractors" / "distractors.json"
 RESULTS_DIR = catalog.DATA_DIR.parent / "results"
 CONFIG_PATH = catalog.DATA_DIR.parent / "config" / "datasets.yaml"
-MODES = ("fts", "bm25", "vector", "hybrid")
+MODES = ("fts_and", "fts_or", "bm25", "vector", "hybrid")
 ALL_ROLES = (1 << 4) - 1  # bits 0..3
 ROLE_BITS = (0, 1, 2, 3)
 

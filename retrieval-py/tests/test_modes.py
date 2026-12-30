@@ -22,7 +22,7 @@ def test_mode_returns_at_most_k_and_is_deterministic(conn, embedder, mode):
     assert [t["name"] for t in tools1] == [t["name"] for t in tools2]  # deterministic
     assert embed_s >= 0 and sql_s >= 0
     # non-vector modes don't embed; vector/hybrid do.
-    if mode in ("fts", "bm25"):
+    if mode in ("fts_and", "fts_or", "bm25"):
         assert embed_s == 0.0
     # rrf is populated and sorted descending.
     rrfs = [t["rrf"] for t in tools1]
