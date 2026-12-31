@@ -229,6 +229,12 @@ def run_real_agent(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
     return ScenarioResult(scn.name, str(out), len(rows))
 
 
+# An unrelated synthetic warm-up query: it shares no prefix with any task.user and
+# (under per_turn) retrieves a different tool set, so warming the model never warms
+# a measured task's prompt cache (D27 cold validity).
+WARMUP_QUERY = "Say OK."
+
+
 def run_nonce() -> str:
     """A nonce unique to THIS run (ms clock + random), recorded in each row so a
     rerun can never reuse a cached Ollama prefix (D27 cold validity, fix #2b)."""
@@ -273,30 +279,34 @@ def run_real_failover_tax(scn: Scenario, sha: str, ts: str, dirty: bool) -> Scen
     nonce = run_nonce()
     rows: list[dict] = []
 
-    def one_turn(env: dict, task, prefix: str) -> dict:
-        key = ROLE_KEYS[task.role]
-        with GatewayStack(env, BASE_URL), GatewayClient(BASE_URL, key, pacer=pacer) as client:
+    def one_turn(env: dict, *, user_text: str, role: str, sid: str, prefix: str) -> dict:
+        with GatewayStack(env, BASE_URL), GatewayClient(BASE_URL, ROLE_KEYS[role], pacer=pacer) as client:
             res = client.chat(
                 [{"role": "system", "content": prefix + SYSTEM_PROMPT},
-                 {"role": "user", "content": task.user}],
-                tools, strategy=scn.strategy, session_id=f"s-{task.id}-fotax",
+                 {"role": "user", "content": user_text}],
+                tools, strategy=scn.strategy, session_id=sid,
                 max_tokens=mt, est_tokens=est)
             return {"in": int(res.usage.get("prompt_tokens", 0) or 0),
                     "out": int(res.usage.get("completion_tokens", 0) or 0),
                     "ms": res.latency_ms, "provider": res.headers.get("provider", ""),
                     "failover": res.headers.get("failover", "0")}
 
-    # Warm-up: one failover call on an UNRELATED prefix, to load the Ollama model so
-    # its load time is not charged to the first measured COLD call (fix #2a).
-    wu = one_turn(fail_env, tasks[0], f"[warmup {nonce}] ")
+    # Warm-up: one failover call that shares NO prefix with any measured task — an
+    # unrelated synthetic query (per_turn retrieval picks a different tool set) and a
+    # distinct "[warmup ...]" marker. It only loads the Ollama model so its load time
+    # is not charged to the first measured COLD call; it must not warm a task's cache.
+    wu = one_turn(fail_env, user_text=WARMUP_QUERY, role="sre",
+                  sid=f"s-warmup-{nonce}", prefix=f"[warmup {nonce}] ")
     warmup_ms = round(wu["ms"], 2)
 
     for task in tasks:
         pfx = failover_prefix(nonce, task.id)
-        base = one_turn(base_env, task, pfx)                               # baseline: SAME prefix
+        base = one_turn(base_env, user_text=task.user, role=task.role,
+                        sid=f"s-{task.id}-fotax", prefix=pfx)              # baseline: SAME prefix
         for cache_state in ("cold", "warm"):
             loaded = _ollama_model_loaded(bmodel)                          # before the measured call
-            fo = one_turn(fail_env, task, pfx)
+            fo = one_turn(fail_env, user_text=task.user, role=task.role,
+                          sid=f"s-{task.id}-fotax", prefix=pfx)
             rows.append({
                 "ts": ts, "git_sha": sha, "scenario": scn.name, "config_hash": cfg_hash,
                 "seed": scn.seed, "upstream": scn.backup, "synthetic": True,

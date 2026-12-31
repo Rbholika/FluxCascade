@@ -145,6 +145,18 @@ def test_failover_nonce_unique_and_prefix_leading():
     assert failover_prefix(n1, "check_commit") != pfx  # per-task
 
 
+def test_warmup_query_shares_no_prefix_with_any_task():
+    # The M7 warm-up must not warm a measured task's cache: its text differs from
+    # every task.user (and its "[warmup ...]" marker differs from "[session ...]").
+    from fluxbench.agent.loop import load_task
+    from fluxbench.runner import WARMUP_QUERY
+    from fluxbench.scenarios import load, task_paths
+    users = {load_task(p).user for p in task_paths(load("real-failover-tax"))}
+    assert users, "real-failover-tax must resolve some tasks"
+    assert WARMUP_QUERY not in users
+    assert all(not u.startswith(WARMUP_QUERY) and not WARMUP_QUERY.startswith(u) for u in users)
+
+
 # ---- analyze: rate-limited / infeasible excluded (STEP-17) -----------------
 
 def test_analyze_split_excludes_rate_limited_and_infeasible():
