@@ -1,0 +1,108 @@
+# flux-bench scenarios (STEP-16, docs/07 §7.3). One row of §7.3 per scenario.
+#
+# The runner owns the stack for a mock run: it starts the gateway subprocess with
+# each condition's env (chaos and offload live in gateway config, not a request
+# header), runs the reference agent across the tasks, and writes a result file.
+# Real-upstream scenarios run only in STEP-17, behind the budget guard.
+#
+# condition env keys are gateway FLUX_* vars; "providers" picks a provider set
+# below; "chaos" is a FLUX_CHAOS string (provider:field=value,...).
+
+defaults:
+  seed: 42
+  repeats: 1
+  tasks: "*"                       # glob within evals/data/tasks
+  base_env:
+    FLUX_ALLOW_OVERRIDES: "1"      # honor X-Flux-Strategy (bench only)
+  providers:
+    single: "name=mock-openai,wire=openai,url=http://127.0.0.1:8081,model=mock"
+    failover: "name=mock-openai,wire=openai,url=http://127.0.0.1:8081,model=mock;name=mock-anthropic,wire=anthropic,url=http://127.0.0.1:8082,model=mock"
+
+scenarios:
+  retrieval-ablation:
+    kind: retrieval                # delegates to fluxbench.retrieval_eval (M1/M5a/M10)
+    upstream: none
+    metrics: [M1, M5a, M10]
+
+  strategy-sweep:
+    kind: agent
+    upstream: mock
+    metrics: [M3, M4, M8]
+    conditions:
+      - {name: full_catalog, strategy: full_catalog}
+      - {name: per_turn, strategy: per_turn}
+      - {name: per_task, strategy: per_task}
+      - {name: core_plus_search, strategy: core_plus_search}
+
+  offload-on-off:
+    kind: agent
+    upstream: mock
+    metrics: [M8]
+    conditions:
+      - {name: offload_on, strategy: per_task, env: {FLUX_OFFLOAD_THRESHOLD_BYTES: "4096"}}
+      - {name: offload_off, strategy: per_task, env: {FLUX_OFFLOAD_THRESHOLD_BYTES: "0"}}
+
+  cache-threshold:
+    kind: agent
+    upstream: mock
+    metrics: [M3]                  # prefix stability + tools_sent below/above a tool-set size
+    conditions:
+      - {name: k_small, strategy: per_task, env: {FLUX_RETRIEVE_K: "2"}}
+      - {name: k_large, strategy: per_task, env: {FLUX_RETRIEVE_K: "8"}}
+
+  chaos-429-storm:
+    kind: agent
+    upstream: mock
+    metrics: [M6]
+    conditions:
+      - {name: with_router, strategy: per_task, providers: failover, chaos: "mock-openai:p429=1.0,retry_after_s=1"}
+      - {name: without_router, strategy: per_task, providers: single, chaos: "mock-openai:p429=1.0,retry_after_s=1"}
+
+  chaos-ttft-spike:
+    kind: agent
+    upstream: mock
+    metrics: [M6, M7]
+    conditions:
+      - {name: with_router, strategy: per_task, providers: failover, env: {FLUX_TTFT_SLA_MS: "500"}, chaos: "mock-openai:extra_ttft_ms=1500,window=1000"}
+      - {name: without_router, strategy: per_task, providers: single, env: {FLUX_TTFT_SLA_MS: "500"}, chaos: "mock-openai:extra_ttft_ms=1500,window=1000"}
+
+  chaos-midstream:
+    kind: agent
+    upstream: mock
+    metrics: [M6]                  # shows the no-failover-after-first-byte rule (D11)
+    conditions:
+      - {name: single, strategy: per_task, providers: single, chaos: "mock-openai:p_midstream_cut=1.0"}
+
+  failover-tax:
+    kind: failover_tax             # paired: failover vs baseline, cold & warm backup (D27, M7)
+    upstream: mock
+    metrics: [M7]
+    strategy: per_task
+    providers: failover
+    chaos: "mock-openai:p429=1.0,retry_after_s=1"
+    backup_cache: [cold, warm]
+
+  # ---- real-upstream scenarios (STEP-17 only, budget-guarded) ----
+  select-full-vs-rag:
+    kind: agent
+    upstream: real
+    provider: gemini               # full_catalog ~42k tokens needs Gemini TPM, not Groq (§7.5)
+    model: gemini-3.5-flash-lite   # M2 eval model; MUST differ from the query generator (§7.2 bias guard)
+    metrics: [M2, M3, M4]
+    conditions:
+      - {name: full_catalog, strategy: full_catalog}
+      - {name: per_task, strategy: per_task}
+
+  real-free-tier:
+    kind: agent
+    upstream: real
+    provider: groq
+    model: openai/gpt-oss-20b
+    metrics: [M6, M7]
+    conditions:
+      - {name: per_task, strategy: per_task}
+
+  all-mock:
+    kind: meta
+    includes: [retrieval-ablation, strategy-sweep, offload-on-off, cache-threshold,
+               chaos-429-storm, chaos-ttft-spike, chaos-midstream, failover-tax]

@@ -107,5 +107,5 @@ test-int: ## integration tests needing live infra (make up): Redis store, etc.
 smoke-real: ## real-provider smoke: Groq, Ollama + forced failover (STEP-14; needs FLUX_SMOKE_REAL=1)
 	bash scripts/smoke_real.sh
 
-bench: ## flux-bench harness (STEP-16)
-	@echo "not yet: defined in STEP-16"
+bench: ## flux-bench: make bench SCENARIO=all-mock (needs infra+retrieval up)
+	$(VENV_PY) -m fluxbench.cli run $(SCENARIO) $(BENCH_ARGS)

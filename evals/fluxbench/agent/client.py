@@ -90,8 +90,17 @@ class GatewayClient:
         if r.status_code != 200:
             return ChatResult("", [], "error", {}, flux, latency, status=r.status_code,
                               error=r.text[:500])
-        data = r.json()
-        choice = data["choices"][0]
+        # A mid-stream cut (D11: no failover after the first byte) ends a
+        # non-streaming response with a 200 and an empty/partial body. Treat an
+        # unparseable body as a failed turn, not a crash — that is the correct
+        # outcome for the chaos-midstream scenario (the task does not complete).
+        try:
+            data = r.json()
+            choice = data["choices"][0]
+        except (json.JSONDecodeError, KeyError, IndexError):
+            return ChatResult("", [], "error", {}, flux, latency, status=200,
+                              error="empty or malformed body (mid-stream cut?)")
+        msg = choice.get("message", {})
         msg = choice.get("message", {})
         calls = []
         for tc in msg.get("tool_calls") or []:

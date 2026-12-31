@@ -155,6 +155,9 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         if res.status != 200:
             errors.append(f"turn status {res.status}: {res.error}")
             break
+        if res.finish_reason == "error":  # 200 but empty/partial body (mid-stream cut, D11)
+            errors.append(res.error or "upstream error after first byte")
+            break
         in_tok += int(res.usage.get("prompt_tokens", 0) or 0)
         out_tok += int(res.usage.get("completion_tokens", 0) or 0)
         cached_tok += int(res.usage.get("cached_input_tokens", 0) or 0)
