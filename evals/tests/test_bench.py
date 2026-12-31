@@ -229,3 +229,47 @@ def test_chaos_midstream_writes_valid_rows():
     assert res and res[0].n_rows > 0
     rows = [json.loads(line) for line in Path(res[0].out_path).read_text().splitlines() if line]
     assert all(r["scenario"] == "chaos-midstream" and r["synthetic"] for r in rows)
+
+
+@pytest.mark.skipif(not (_retrieval_up() and os.getenv("FLUX_BENCH_IT") == "1"),
+                    reason="needs retrieval up + FLUX_BENCH_IT=1 (builds Go, starts gateway)")
+def test_max_tokens_and_nonce_reach_upstream_both_wires(tmp_path):
+    # Capture what the gateway forwards upstream and assert (#3) max_tokens reaches
+    # the body on BOTH wires, and (#1) the nonce leads the forwarded system (the
+    # compiler does not move it to the volatile tail).
+    from fluxbench.agent.client import GatewayClient
+    from fluxbench.runner import failover_prefix, run_nonce
+    from fluxbench.stack import GatewayStack, MockServer
+
+    nonce = run_nonce()
+    sys_msg = failover_prefix(nonce, "probe") + "You are a test assistant."
+    probe_tool = {"type": "function",
+                  "function": {"name": "zzz_probe_tool", "description": "probe",
+                               "parameters": {"type": "object", "properties": {}}}}
+    wires = {
+        "openai": "name=mock-openai,wire=openai,url=http://127.0.0.1:8081,model=mock",
+        "anthropic": "name=mock-anthropic,wire=anthropic,url=http://127.0.0.1:8082,model=mock",
+    }
+    for wire, providers in wires.items():
+        cap = tmp_path / wire
+        env = {**scenarios.base_env(), "FLUX_PROVIDERS": providers}
+        with MockServer(scenarios.TASKS_DIR, capture_dir=cap), \
+                GatewayStack(env), GatewayClient("http://127.0.0.1:8080", "sk-sre") as c:
+            c.chat([{"role": "system", "content": sys_msg},
+                    {"role": "user", "content": "hi"}],
+                   [probe_tool], strategy="full_catalog", session_id="s-probe", max_tokens=321)
+        raw = (cap / f"{wire}-last.json").read_text(encoding="utf-8")
+        body = json.loads(raw)
+        # #3: max_tokens reached the upstream body on this wire.
+        assert body.get("max_tokens") == 321, f"{wire}: max_tokens not forwarded: {body.get('max_tokens')}"
+        # #1: the nonce leads the forwarded system (not pulled to the volatile tail)
+        # AND precedes the tool schemas in the forwarded body bytes.
+        system = body["system"] if wire == "anthropic" else body["messages"][0]["content"]
+        system = system if isinstance(system, str) else json.dumps(system)
+        assert system.lstrip().startswith(f"[session {nonce}"), \
+            f"{wire}: nonce not leading system (volatile tail?): {system[:60]!r}"
+        # the nonce precedes the tools field in the forwarded body bytes. (The gateway
+        # role-mask policy drops the unknown probe tool and keeps the flux_deref tool,
+        # so the tools field is present regardless.)
+        assert 0 <= raw.find(f"[session {nonce}") < raw.find('"tools"'), \
+            f"{wire}: nonce does not precede the tools field in the forwarded body"

@@ -92,6 +92,7 @@ func baseProfileFromEnv() mock.Profile {
 	// Multi-turn scripted mode (STEP-15): a directory of task files the mock
 	// replays, keyed by a "[fluxbench:<id>]" marker in the forwarded request.
 	p.ScriptDir = os.Getenv("FLUX_MOCK_SCRIPT_DIR")
+	p.CaptureDir = os.Getenv("FLUX_MOCK_CAPTURE_DIR") // test aid: dump forwarded bodies
 	return p
 }
 

@@ -52,13 +52,16 @@ def _wait(url: str, timeout: float = 20.0) -> bool:
 class MockServer:
     """The mock upstream (OpenAI :8081 + Anthropic :8082) with a script dir."""
 
-    def __init__(self, script_dir: Path):
+    def __init__(self, script_dir: Path, capture_dir: Path | None = None):
         self.script_dir = script_dir
+        self.capture_dir = capture_dir  # test aid: dump forwarded bodies
         self.proc: subprocess.Popen | None = None
 
     def __enter__(self) -> Self:
         _, mock = build_binaries()
         env = {**os.environ, "FLUX_MOCK_SCRIPT_DIR": str(self.script_dir)}
+        if self.capture_dir is not None:
+            env["FLUX_MOCK_CAPTURE_DIR"] = str(self.capture_dir)
         self.proc = subprocess.Popen([str(mock)], env=env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # The mock has no /healthz; a TCP connect to :8081 proving it listens.

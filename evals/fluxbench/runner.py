@@ -194,7 +194,7 @@ def run_real_agent(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
     tasks = [load_task(p) for p in scenarios.task_paths(scn)]
     pacer = Pacer(_primary_rpm(scn), _primary_tpm(scn))
     rows: list[dict] = []
-    mt = budget.REAL_MAX_TOKENS
+    mt = budget.provider_max_tokens(scn.provider)  # primary generates on the happy path
     local_ctx = 0
     if scn.backup:
         blim = budget.model_limits(scn.backup, _backup_model(scn.backup))
@@ -265,7 +265,7 @@ def run_real_failover_tax(scn: Scenario, sha: str, ts: str, dirty: bool) -> Scen
     tasks = [load_task(p) for p in scenarios.task_paths(scn)]
     tools = list(full_candidate_tools())
     pacer = Pacer(_primary_rpm(scn), _primary_tpm(scn))
-    mt = budget.REAL_MAX_TOKENS
+    mt = budget.provider_max_tokens(scn.backup)  # the forced failover is served by Ollama
     est = budget.est_prompt_tokens(scn.strategy, budget.DEFAULT_K) + 80
     bmodel = _backup_model(scn.backup)
     base_env = _real_env(scn, None)                                        # primary, no chaos

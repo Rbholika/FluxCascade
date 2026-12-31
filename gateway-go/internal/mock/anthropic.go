@@ -48,6 +48,7 @@ func AnthropicHandler(base Profile) http.HandlerFunc {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
+		prof.capture("anthropic", body) // test aid: record what the gateway forwarded
 		rng := prof.rng()
 
 		if decide(prof.P429, rng) {

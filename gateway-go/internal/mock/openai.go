@@ -21,6 +21,7 @@ func OpenAIHandler(base Profile) http.HandlerFunc {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
+		prof.capture("openai", body) // test aid: record what the gateway forwarded
 		rng := prof.rng()
 
 		// Chaos first: a 429 short-circuits everything (a real rate limit).

@@ -48,6 +48,20 @@ def test_rate_limited_turn_is_excluded_not_a_failure():
     assert run.rate_limited and not run.success and run.turns == 1
 
 
+def test_truncated_output_finish_length_excluded():
+    # finish_reason=length (hit max_tokens, e.g. gpt-oss reasoning) → truncated_output,
+    # excluded from M2/M6 with a count (STEP-17 fix #2).
+    class _Truncated:
+        def chat(self, *a, **k):
+            return ChatResult("partial", [], "length",
+                              {"prompt_tokens": 100, "completion_tokens": 1024},
+                              {"provider": "groq"}, 5.0, status=200)
+
+    task = load_task(TASKS_DIR / "triage_5xx.json")
+    run = run_task(_Truncated(), task, strategy="per_turn", upstream="groq", max_tokens=1024)
+    assert run.truncated_output and not run.success and run.turns == 1
+
+
 def test_ollama_ctx_risk_flags_and_excludes():
     # An Ollama-served turn whose prompt leaves no room for max_tokens is flagged
     # ctx_risk (excluded from scoring, STEP-17 fix #4).

@@ -114,11 +114,13 @@ def _footnote(files: dict[str, Path], rows_by: dict[str, list[dict]]) -> str:
 
 def _split(rows: list[dict]) -> tuple[list[dict], int, int]:
     """(scored rows, excluded count, infeasible count). A 429 that survived the
-    retry, an Ollama ctx_risk turn, and an infeasible cell are not task failures —
-    they are excluded from M2/M6 and reported as counts (§7.2, §7.5)."""
-    scored = [r for r in rows
-              if not r.get("rate_limited") and not r.get("ctx_risk") and not r.get("infeasible")]
-    excl = sum(1 for r in rows if r.get("rate_limited") or r.get("ctx_risk"))
+    retry, an Ollama ctx_risk turn, a truncated (finish_reason=length) turn, and an
+    infeasible cell are not task failures — they are excluded from M2/M6 and reported
+    as counts (§7.2, §7.5)."""
+    def _excluded(r: dict) -> bool:
+        return bool(r.get("rate_limited") or r.get("ctx_risk") or r.get("truncated_output"))
+    scored = [r for r in rows if not _excluded(r) and not r.get("infeasible")]
+    excl = sum(1 for r in rows if _excluded(r))
     inf = sum(1 for r in rows if r.get("infeasible"))
     return scored, excl, inf
 
@@ -220,7 +222,11 @@ def table_d(files, rows_by) -> str:
         ft = rows_by.get(scn, [])
         if not ft:
             continue
-        out += ["", f"**{scn}** — failover tax vs baseline (same nonce prefix), per cache state:", "",
+        # Exclude measured calls made while the model was unloaded (paying load time).
+        unloaded = sum(1 for r in ft if r["failover"].get("model_loaded") is False)
+        ft = [r for r in ft if r["failover"].get("model_loaded") is not False]
+        note = f" (excluded {unloaded} rows: model_loaded=false)" if unloaded else ""
+        out += ["", f"**{scn}** — failover tax vs baseline (same nonce prefix), per cache state{note}:", "",
                 "| tax | backup cache | Δ tokens (mean) | Δ ms (mean) | Δ usd | N tasks | upstream |",
                 "|---|---|---|---|---|---|---|"]
         by_cache: dict[str, list[dict]] = collections.defaultdict(list)

@@ -84,6 +84,7 @@ class TaskRun:
     tool_calls_made: list[str]
     rate_limited: bool = False  # a 429 survived the retry: excluded from M2/M6, not a failure
     ctx_risk: bool = False      # an Ollama turn's prompt left no room for max_tokens: excluded
+    truncated_output: bool = False  # a turn hit finish_reason=length (hit max_tokens): excluded
 
 
 # ---- scoring ---------------------------------------------------------------
@@ -150,6 +151,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
     errors: list[str] = []
     rate_limited = False
     ctx_risk = False
+    truncated_output = False
     answer = ""
 
     for _ in range(task.max_turns):
@@ -177,6 +179,10 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
             break
         if res.finish_reason == "error":  # 200 but empty/partial body (mid-stream cut, D11)
             errors.append(res.error or "upstream error after first byte")
+            break
+        if res.finish_reason == "length":  # hit max_tokens (e.g. gpt-oss reasoning): truncated
+            truncated_output = True
+            errors.append("truncated_output: finish_reason=length (hit max_tokens)")
             break
         in_tok += int(res.usage.get("prompt_tokens", 0) or 0)
         out_tok += int(res.usage.get("completion_tokens", 0) or 0)
@@ -226,7 +232,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         deref_hops=deref, failover_happened=failover_happened, failover_to=failover_to,
         latency_ms_per_turn=latencies, errors=errors,
         tool_calls_made=world.tool_names_called(), rate_limited=rate_limited,
-        ctx_risk=ctx_risk,
+        ctx_risk=ctx_risk, truncated_output=truncated_output,
     )
 
 

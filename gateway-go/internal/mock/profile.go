@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -30,6 +32,11 @@ type Profile struct {
 	// "[fluxbench:<id>]" marker in the forwarded request. Set from
 	// FLUX_MOCK_SCRIPT_DIR; not overridable per request. See script.go.
 	ScriptDir string `json:"-"`
+	// CaptureDir, when set (FLUX_MOCK_CAPTURE_DIR), makes the mock write the raw
+	// request body the gateway forwarded to <dir>/<wire>-last.json, so a test can
+	// assert what actually reached the upstream (max_tokens, nonce position). Test
+	// aid only; never set in a benchmark run.
+	CaptureDir string `json:"-"`
 	// ToolCall, when set, makes the mock emit this tool call instead of text on
 	// any turn whose request does NOT yet contain a tool result — so a scripted
 	// conversation emits (e.g.) flux_deref once, then plain text after the
@@ -96,6 +103,17 @@ func textTokens(s string) int {
 		return n
 	}
 	return 1
+}
+
+// capture writes the forwarded request body for a wire, if CaptureDir is set.
+// Best-effort: a write error must never affect the mock's response.
+func (p Profile) capture(wire string, body []byte) {
+	if p.CaptureDir == "" {
+		return
+	}
+	if err := os.MkdirAll(p.CaptureDir, 0o755); err == nil {
+		_ = os.WriteFile(filepath.Join(p.CaptureDir, wire+"-last.json"), body, 0o644) //nolint:gosec // test aid
+	}
 }
 
 func msDur(ms int) time.Duration { return time.Duration(ms) * time.Millisecond }
