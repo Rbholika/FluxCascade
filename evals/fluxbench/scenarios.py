@@ -42,6 +42,7 @@ class Scenario:
     backup_cache: list[str] = field(default_factory=list)
     provider: str = ""
     model: str = ""
+    backup: str = ""          # real failover target provider (e.g. ollama), from limits.yaml
     raw: dict = field(default_factory=dict)
 
 
@@ -76,7 +77,8 @@ def load(name: str, path: Path | str = CONFIG_PATH) -> Scenario:
         includes=list(scn.get("includes", [])),
         strategy=scn.get("strategy", "per_task"), providers=scn.get("providers", "failover"),
         chaos=scn.get("chaos", ""), backup_cache=list(scn.get("backup_cache", [])),
-        provider=scn.get("provider", ""), model=scn.get("model", ""), raw=scn,
+        provider=scn.get("provider", ""), model=scn.get("model", ""),
+        backup=scn.get("backup", ""), raw=scn,
     )
 
 

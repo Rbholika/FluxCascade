@@ -20,6 +20,7 @@ def main() -> int:
     r.add_argument("scenario")
     r.add_argument("--dry-run", action="store_true", help="show the plan/budget, run nothing")
     r.add_argument("--allow-dirty", action="store_true", help="run on a dirty tree (tags rows dirty)")
+    r.add_argument("--go", action="store_true", help="actually execute a real-provider run (the human gate)")
     args = ap.parse_args()
 
     if args.cmd == "list":
@@ -29,7 +30,8 @@ def main() -> int:
         return 0
 
     try:
-        res = run_scenario(args.scenario, dry_run=args.dry_run, allow_dirty=args.allow_dirty)
+        res = run_scenario(args.scenario, dry_run=args.dry_run,
+                           allow_dirty=args.allow_dirty, go=args.go)
     except budget.BudgetError as e:
         print(f"BUDGET GUARD: {e}")
         return 2

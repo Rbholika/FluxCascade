@@ -98,6 +98,7 @@ scenarios:
     upstream: real
     provider: groq
     model: openai/gpt-oss-20b
+    backup: ollama                 # failover target (D17); records cold/warm (D27) in STEP-17
     metrics: [M6, M7]
     conditions:
       - {name: per_task, strategy: per_task}

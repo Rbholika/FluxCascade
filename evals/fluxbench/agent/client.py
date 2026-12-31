@@ -7,12 +7,31 @@ the upstream internally; buffering is the gateway's job, not ours.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from dataclasses import dataclass, field
 from typing import Self
 
 import httpx
+
+
+class Pacer:
+    """Minimum spacing between real-provider requests, to respect RPM (STEP-17).
+    Shared across a scenario's clients so the whole run stays under the limit;
+    rpm<=0 disables pacing (mock runs)."""
+
+    def __init__(self, rpm: int):
+        self.interval = (60.0 / rpm) if rpm and rpm > 0 else 0.0
+        self._last = 0.0
+
+    def wait(self) -> None:
+        if self.interval <= 0:
+            return
+        gap = self.interval - (time.monotonic() - self._last)
+        if gap > 0:
+            time.sleep(gap)
+        self._last = time.monotonic()
 
 # X-Flux-* response headers (gateway telemetry/headers.go). Kept here as the
 # agent's contract with the gateway so a rename shows up as a test failure.
@@ -54,6 +73,7 @@ class GatewayClient:
     base_url: str
     api_key: str
     timeout: float = 60.0
+    pacer: Pacer | None = None       # RPM pacing for real providers (None = no pacing)
     _client: httpx.Client = field(default=None, repr=False)
 
     def __enter__(self) -> Self:
@@ -71,6 +91,8 @@ class GatewayClient:
         """POST /v1/tasks: freeze a tool set for a task (per_task / core_plus_search),
         returning session_id + task_id to send on every later turn (D1)."""
         headers = {**self._auth(), "X-Flux-Strategy": strategy, "X-Flux-Session-Id": session_id}
+        if self.pacer:
+            self.pacer.wait()
         r = self._client.post(f"{self.base_url}/v1/tasks",
                               json={"session_id": session_id, "intent": intent, "strategy": strategy},
                               headers=headers)
@@ -84,7 +106,16 @@ class GatewayClient:
             headers["X-Flux-Task-Id"] = task_id
         body = {"model": "flux", "stream": False, "messages": messages, "tools": tools}
         t0 = time.perf_counter()
+        if self.pacer:
+            self.pacer.wait()
         r = self._client.post(f"{self.base_url}/v1/chat/completions", json=body, headers=headers)
+        # Honor Retry-After once if the gateway returns 429 (all providers limited);
+        # proactive RPM pacing should make this rare.
+        if r.status_code == 429:
+            ra = r.headers.get("Retry-After")
+            with contextlib.suppress(TypeError, ValueError):
+                time.sleep(min(60.0, float(ra)))
+            r = self._client.post(f"{self.base_url}/v1/chat/completions", json=body, headers=headers)
         latency = (time.perf_counter() - t0) * 1000.0
         flux = {k: r.headers.get(h, "") for k, h in FLUX_HEADERS.items()}
         if r.status_code != 200:
