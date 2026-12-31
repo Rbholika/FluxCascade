@@ -9,6 +9,7 @@ the real provider env).
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from . import budget, results, scenarios
@@ -177,7 +178,11 @@ def run_real_agent(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
     cfg_hash = results.config_hash(scenarios.resolved_config(scn))
     tasks = [load_task(p) for p in scenarios.task_paths(scn)]
     pacer = Pacer(_primary_rpm(scn))
-    chaos = "groq:p429=1.0,retry_after_s=1" if scn.backup else ""  # force failover to the backup
+    # The backup (Ollama) is a natural-failover safety net; we do NOT force a 429,
+    # so Groq actually runs and its real tool-use/tokens/completion are measured.
+    # A forced Groq->Ollama failover (for the M7 cold/warm tax) is opt-in via
+    # FLUX_BENCH_FORCE_FAILOVER=1 (documented in STEP-17).
+    chaos = "groq:p429=1.0,retry_after_s=1" if (scn.backup and os.getenv("FLUX_BENCH_FORCE_FAILOVER") == "1") else ""
     rows: list[dict] = []
     for cond in scn.conditions:
         k = int(cond.env.get("FLUX_RETRIEVE_K", budget.DEFAULT_K))
