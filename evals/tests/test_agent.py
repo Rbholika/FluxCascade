@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fluxbench.agent.client import GatewayClient
+from fluxbench.agent.client import ChatResult, GatewayClient
 from fluxbench.agent.loop import ROLE_KEYS, _check, _prf, load_task, run_task
 from fluxbench.tools import REGISTRY, World, call_tool, tool_schemas
 
@@ -22,6 +22,31 @@ GATEWAY = "http://127.0.0.1:8080"
 
 
 # ---- registry: determinism, mutation, size ---------------------------------
+
+def test_decoy_tool_call_is_error_recorded_and_wrong(tmp_path):
+    # A real model may call a decoy/distractor tool not in the registry. It must
+    # get a tool-error result (never crash), be recorded, and count as a wrong
+    # selection in F1 (STEP-17 fix #3).
+    w = World()
+    res = call_tool(w, "findit__brave_web_search", {"q": "x"})  # not in REGISTRY
+    assert isinstance(res, dict) and "error" in res
+    assert "findit__brave_web_search" in w.tool_names_called()
+    prec, _, f1 = _prf({"grafana__query_loki_logs"},
+                       {"grafana__query_loki_logs", "findit__brave_web_search"}, equiv=False)
+    assert prec < 1.0 and f1 < 1.0, "a decoy call must lower precision/F1"
+
+
+def test_rate_limited_turn_is_excluded_not_a_failure():
+    # A 429 that survives the client retry is a budget outcome, excluded from
+    # M2/M6 — not counted as a task failure (STEP-17 fix #4).
+    class _RateLimited:
+        def chat(self, *a, **k):
+            return ChatResult("", [], "error", {}, {}, 1.0, status=429, error="rate limit")
+
+    task = load_task(TASKS_DIR / "triage_5xx.json")
+    run = run_task(_RateLimited(), task, strategy="per_turn", upstream="groq")  # per_turn: no open_task
+    assert run.rate_limited and not run.success and run.turns == 1
+
 
 def test_registry_deterministic_large_output():
     w1, w2 = World(), World()

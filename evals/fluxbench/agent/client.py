@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Self
 
@@ -17,20 +18,41 @@ import httpx
 
 
 class Pacer:
-    """Minimum spacing between real-provider requests, to respect RPM (STEP-17).
-    Shared across a scenario's clients so the whole run stays under the limit;
-    rpm<=0 disables pacing (mock runs)."""
+    """RPM- and TPM-aware spacing between real-provider requests (STEP-17).
 
-    def __init__(self, rpm: int):
+    Two constraints, whichever is tighter for a given request:
+      * RPM: a minimum 60/rpm seconds between requests;
+      * TPM: a rolling 60-second token window — before a request of ~est_tokens,
+        wait until the tokens used in the last 60 s plus est_tokens fit under tpm.
+    For a small TPM (Groq 8000) the token window, not the request count, is the
+    real throttle. Shared across a scenario's clients; rpm<=0 and tpm<=0 disable
+    pacing (mock runs)."""
+
+    def __init__(self, rpm: int, tpm: int = 0):
         self.interval = (60.0 / rpm) if rpm and rpm > 0 else 0.0
+        self.tpm = tpm if tpm and tpm > 0 else 0
         self._last = 0.0
+        self._window: deque[tuple[float, int]] = deque()  # (ts, tokens) in last 60 s
 
-    def wait(self) -> None:
-        if self.interval <= 0:
-            return
-        gap = self.interval - (time.monotonic() - self._last)
-        if gap > 0:
-            time.sleep(gap)
+    def _trim(self, now: float) -> int:
+        while self._window and now - self._window[0][0] > 60.0:
+            self._window.popleft()
+        return sum(t for _, t in self._window)
+
+    def wait(self, est_tokens: int = 0) -> None:
+        if self.interval > 0:  # RPM floor
+            gap = self.interval - (time.monotonic() - self._last)
+            if gap > 0:
+                time.sleep(gap)
+        if self.tpm and est_tokens > 0:  # TPM rolling window
+            while True:
+                now = time.monotonic()
+                used = self._trim(now)
+                if not self._window or used + est_tokens <= self.tpm:
+                    break
+                # sleep until the oldest token entry ages out of the 60 s window
+                time.sleep(max(0.05, 60.0 - (now - self._window[0][0])))
+            self._window.append((time.monotonic(), est_tokens))
         self._last = time.monotonic()
 
 # X-Flux-* response headers (gateway telemetry/headers.go). Kept here as the
@@ -92,7 +114,7 @@ class GatewayClient:
         returning session_id + task_id to send on every later turn (D1)."""
         headers = {**self._auth(), "X-Flux-Strategy": strategy, "X-Flux-Session-Id": session_id}
         if self.pacer:
-            self.pacer.wait()
+            self.pacer.wait(64)  # the /v1/tasks call is tiny
         r = self._client.post(f"{self.base_url}/v1/tasks",
                               json={"session_id": session_id, "intent": intent, "strategy": strategy},
                               headers=headers)
@@ -105,9 +127,12 @@ class GatewayClient:
         if task_id:
             headers["X-Flux-Task-Id"] = task_id
         body = {"model": "flux", "stream": False, "messages": messages, "tools": tools}
-        t0 = time.perf_counter()
         if self.pacer:
-            self.pacer.wait()
+            # est request tokens from the serialized body (chars/4) so TPM pacing
+            # accounts for the growing history + tool schemas, not just a flat rate.
+            est_tokens = (len(json.dumps(body, separators=(",", ":"))) + 3) // 4
+            self.pacer.wait(est_tokens)
+        t0 = time.perf_counter()
         r = self._client.post(f"{self.base_url}/v1/chat/completions", json=body, headers=headers)
         # Honor Retry-After once if the gateway returns 429 (all providers limited);
         # proactive RPM pacing should make this rare.
@@ -131,7 +156,6 @@ class GatewayClient:
         except (json.JSONDecodeError, KeyError, IndexError):
             return ChatResult("", [], "error", {}, flux, latency, status=200,
                               error="empty or malformed body (mid-stream cut?)")
-        msg = choice.get("message", {})
         msg = choice.get("message", {})
         calls = []
         for tc in msg.get("tool_calls") or []:

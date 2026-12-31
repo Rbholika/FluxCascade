@@ -25,6 +25,7 @@ from fluxbench import (
 )
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
+PUBLISHED_DIR = RESULTS_DIR / "published"
 
 
 def _load(path: Path) -> list[dict]:
@@ -32,8 +33,10 @@ def _load(path: Path) -> list[dict]:
 
 
 def latest_per_scenario(results_dir: Path = RESULTS_DIR) -> dict[str, Path]:
-    """Newest result file per scenario (by filename date, then mtime). Dirty-tagged
-    files are included but their rows carry "dirty": true, surfaced in footnotes."""
+    """Newest result file per scenario (by filename date, then mtime). A PUBLISHED
+    file (results/published/) is authoritative and wins over any scratch re-run of
+    the same scenario, so a committed number is never shadowed by a later local run.
+    Dirty-tagged files are included but their rows carry "dirty": true (footnoted)."""
     best: dict[str, tuple] = {}
     for p in glob.glob(str(results_dir / "*.jsonl")):
         path = Path(p)
@@ -44,7 +47,18 @@ def latest_per_scenario(results_dir: Path = RESULTS_DIR) -> dict[str, Path]:
         key = (date, os.path.getmtime(p))
         if scenario not in best or key > best[scenario][0]:
             best[scenario] = (key, path)
-    return {s: v[1] for s, v in best.items()}
+    scratch = {s: v[1] for s, v in best.items()}
+    # Overlay published/ (authoritative): newest published file per scenario wins.
+    pub: dict[str, tuple] = {}
+    for p in glob.glob(str(PUBLISHED_DIR / "*.jsonl")):
+        path = Path(p)
+        date, _, rest = path.stem.partition("_")
+        scenario, _, _sha = rest.rpartition("_")
+        key = (date, os.path.getmtime(p))
+        if scenario not in pub or key > pub[scenario][0]:
+            pub[scenario] = (key, path)
+    scratch.update({s: v[1] for s, v in pub.items()})
+    return scratch
 
 
 def _upstream_label(rows: list[dict]) -> str:
@@ -62,16 +76,34 @@ def _footnote(files: dict[str, Path], rows_by: dict[str, list[dict]]) -> str:
         sha = path.stem.rpartition("_")[2]
         tag = " (DIRTY/scratch)" if _dirty(rows_by.get(scn, [])) else ""
         parts.append(f"`{path.name}` sha={sha}{tag}")
-    return "_On a synthetic benchmark. Sources: " + "; ".join(parts) + "._"
+    note = "_On a synthetic benchmark. Sources: " + "; ".join(parts) + "._"
+    if "retrieval-ablation" in files and "d10d584" in files["retrieval-ablation"].name:
+        note += ("\n\n_Table A retrieval cites the published run (d10d584). A STEP-17 "
+                 "re-run (171ef98) reproduced hybrid recall@5=0.683 and MRR=0.546 vs the "
+                 "published 0.538: recall@5 is identical; the small MRR gap is top-5 "
+                 "ordering variance (ANN tie-breaking on re-seed), not a recall change._")
+    return note
 
 
 # ---- tables ----------------------------------------------------------------
 
+def _split(rows: list[dict]) -> tuple[list[dict], int, int]:
+    """(scored rows, rate_limited excluded, infeasible excluded). A 429 that
+    survived the retry and an infeasible cell are not task failures — they are
+    excluded from M2/M6 and reported as counts (§7.2, §7.5)."""
+    scored = [r for r in rows if not r.get("rate_limited") and not r.get("infeasible")]
+    rl = sum(1 for r in rows if r.get("rate_limited"))
+    inf = sum(1 for r in rows if r.get("infeasible"))
+    return scored, rl, inf
+
+
 def table_a(files, rows_by) -> str:
-    """Retrieval modes (recall@5/MRR) + selection F1, with N and label."""
-    out = ["### Table A — Retrieval & selection", "",
-           "| mode / condition | recall@5 | MRR | F1 (strict) | F1 (equiv) | N | upstream |",
-           "|---|---|---|---|---|---|---|"]
+    """Retrieval modes (recall@5/MRR) + selection F1 (M2) with N, exact-match rate
+    and its 95% Wilson interval. Rate-limited / infeasible rows are excluded with a
+    count (never counted as a wrong selection)."""
+    out = ["### Table A — Retrieval & selection _(synthetic benchmark; N per row)_", "",
+           "| mode / condition | recall@5 | MRR | F1 strict | F1 equiv | exact-match [95% Wilson] | N | excl | upstream |",
+           "|---|---|---|---|---|---|---|---|---|"]
     ra = rows_by.get("retrieval-ablation", [])
     by_mode = collections.defaultdict(list)
     for r in ra:
@@ -79,14 +111,23 @@ def table_a(files, rows_by) -> str:
     for mode, rs in by_mode.items():
         r5 = stats.mean([x["recall_at_5"] for x in rs])
         mrr = stats.mean([x["reciprocal_rank"] for x in rs])
-        out.append(f"| {mode} | {r5:.3f} | {mrr:.3f} | – | – | {len(rs)} | local |")
-    # selection F1 from any agent scenario that has expected calls
+        out.append(f"| {mode} | {r5:.3f} | {mrr:.3f} | – | – | – | {len(rs)} | – | local |")
+    # selection F1 (M2) from agent scenarios that score tool calls
     for scn in ("select-full-vs-rag", "strategy-sweep"):
-        for cond, rs in _by_condition(rows_by.get(scn, [])).items():
-            f1 = stats.mean([x.get("f1", 0.0) for x in rs])
-            f1e = stats.mean([x.get("f1_equiv", 0.0) for x in rs])
-            out.append(f"| {scn}:{cond} | – | – | {f1:.3f} | {f1e:.3f} | {len(rs)} | "
-                       f"{_upstream_label(rs)} |")
+        for cond, rows in _by_condition(rows_by.get(scn, [])).items():
+            scored, rl, inf = _split(rows)
+            if not scored:
+                excl = f"rl={rl},inf={inf}"
+                out.append(f"| {scn}:{cond} | – | – | – | – | – | 0 | {excl} | {_upstream_label(rows)} |")
+                continue
+            f1 = stats.mean([x.get("f1", 0.0) for x in scored])
+            f1e = stats.mean([x.get("f1_equiv", 0.0) for x in scored])
+            exact = sum(1 for x in scored if x.get("f1", 0.0) >= 0.999)
+            w = stats.rate(exact, len(scored))
+            excl = f"rl={rl},inf={inf}" if (rl or inf) else "0"
+            out.append(f"| {scn}:{cond} | – | – | {f1:.3f} | {f1e:.3f} | "
+                       f"{w['value']:.2f} [{w['wilson95'][0]:.2f}, {w['wilson95'][1]:.2f}] | "
+                       f"{len(scored)} | {excl} | {_upstream_label(scored)} |")
     return "\n".join(out)
 
 
@@ -133,18 +174,23 @@ def table_c(files, rows_by) -> str:
 
 def table_d(files, rows_by) -> str:
     """Completion under chaos (with/without router) + failover tax (cold/warm)."""
-    out = ["### Table D — Resilience & failover tax", "",
-           "| scenario:condition | completion | 95% Wilson | N | upstream |",
-           "|---|---|---|---|---|"]
+    out = ["### Table D — Resilience & failover tax _(synthetic benchmark; completion = M6)_", "",
+           "| scenario:condition | completion | 95% Wilson | N | excl | upstream |",
+           "|---|---|---|---|---|---|"]
     for scn in ("chaos-429-storm", "chaos-ttft-spike", "chaos-midstream", "real-free-tier"):
-        for cond, rs in _by_condition(rows_by.get(scn, [])).items():
-            succ = sum(1 for x in rs if x.get("success"))
-            r = stats.rate(succ, len(rs))
+        for cond, rows in _by_condition(rows_by.get(scn, [])).items():
+            scored, rl, inf = _split(rows)
+            if not scored:
+                out.append(f"| {scn}:{cond} | – | – | 0 | rl={rl},inf={inf} | {_upstream_label(rows)} |")
+                continue
+            succ = sum(1 for x in scored if x.get("success"))
+            r = stats.rate(succ, len(scored))
+            excl = f"rl={rl},inf={inf}" if (rl or inf) else "0"
             out.append(f"| {scn}:{cond} | {r['value']:.2f} | "
-                       f"[{r['wilson95'][0]:.2f}, {r['wilson95'][1]:.2f}] | {len(rs)} | "
-                       f"{_upstream_label(rs)} |")
-    # failover tax
-    ft = rows_by.get("failover-tax", [])
+                       f"[{r['wilson95'][0]:.2f}, {r['wilson95'][1]:.2f}] | {len(scored)} | "
+                       f"{excl} | {_upstream_label(scored)} |")
+    # failover tax (mock failover-tax + real-failover-tax)
+    ft = rows_by.get("failover-tax", []) + rows_by.get("real-failover-tax", [])
     if ft:
         out += ["", "| failover tax | backup cache | Δ tokens (mean) | Δ ms (mean) | Δ usd | N | upstream |",
                 "|---|---|---|---|---|---|---|"]

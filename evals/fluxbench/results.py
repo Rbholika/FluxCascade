@@ -70,6 +70,7 @@ def result_row(run: TaskRun, *, scenario: str, cfg_hash: str, seed: int, sha: st
         "offloaded_bytes": run.offloaded_bytes, "deref_hops": run.deref_hops,
         "success": run.success, "assertion_failures": run.assertion_failures,
         "unauthorized_visible": 0,  # enforced in-gateway; measured by M10 in retrieval-ablation
+        "rate_limited": run.rate_limited,  # excluded from M2/M6 with a count (§7.2)
         "errors": run.errors,
         "f1": run.f1, "f1_equiv": run.f1_equiv,
         "precision": run.precision, "recall": run.recall,

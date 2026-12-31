@@ -98,10 +98,19 @@ scenarios:
     upstream: real
     provider: groq
     model: openai/gpt-oss-20b
-    backup: ollama                 # failover target (D17); records cold/warm (D27) in STEP-17
-    metrics: [M6, M7]
+    backup: ollama                 # natural-failover safety net (D17)
+    metrics: [M6]
     conditions:
       - {name: per_task, strategy: per_task}
+
+  real-failover-tax:
+    kind: failover_tax             # M7 real cold/warm (D27): Groq forced 429 -> Ollama
+    upstream: real
+    provider: groq
+    model: openai/gpt-oss-20b
+    backup: ollama
+    strategy: per_turn             # one small turn, measured cold then warm
+    metrics: [M7]
 
   all-mock:
     kind: meta

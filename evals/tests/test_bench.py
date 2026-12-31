@@ -70,6 +70,75 @@ def test_missing_limit_refuses():
         budget.model_limits("groq", "no-such-model")
 
 
+# ---- budget: per-turn feasibility + TPM/TPD (STEP-17) ----------------------
+
+def test_per_turn_feasibility_grows_with_history():
+    # The worst-case turn (full log history) must exceed the first-turn estimate:
+    # feasibility is per TURN, not first turn (§7.5).
+    task = scenarios_task("triage_5xx")
+    max_turn, total = budget.est_task_turn_tokens(task, "per_task", 8, offload_on=False)
+    first_only = budget.est_prompt_tokens("per_task", 8)
+    assert max_turn > first_only and total >= max_turn
+
+
+def test_offload_off_breaks_ollama_context_but_on_fits():
+    # Offloading must be ON for the Ollama backup: a full ~20KB log turn blows the
+    # 4096 context; offloaded (ref + projection) it fits. Never rely on truncation.
+    task = scenarios_task("triage_5xx")
+    off, _, _ = budget.feasibility_task(task, "per_task", "ollama", "llama3.2:3b", 8,
+                                        offload_on=False, threshold=4096)
+    on, reason, _ = budget.feasibility_task(task, "per_task", "ollama", "llama3.2:3b", 8,
+                                            offload_on=True, threshold=4096)
+    assert not off, "full log history should overflow Ollama ctx 4096"
+    assert on, reason
+
+
+def test_plan_reports_tpd_and_effective_rpm():
+    plan = budget.plan_requests(scenarios.load("real-free-tier"))
+    assert plan["tpd"] == 200000 and plan["pct_tpd"] is not None
+    assert plan["tokens"] > 0
+    # Groq TPM 8000 throttles below its RPM 10 for ~1.6k-token requests.
+    eff = [c["eff_rpm"] for c in plan["conditions"] if c["eff_rpm"]]
+    assert eff and min(eff) < plan["rpm"]
+
+
+def scenarios_task(name: str):
+    from fluxbench.agent.loop import load_task
+    return load_task(Path(__file__).resolve().parents[1] / "data" / "tasks" / f"{name}.json")
+
+
+# ---- pacer: RPM floor + TPM window (STEP-17) -------------------------------
+
+def test_pacer_rpm_and_tpm_attributes():
+    from fluxbench.agent.client import Pacer
+    assert Pacer(600).interval == 0.1
+    assert Pacer(0, 0).interval == 0.0
+    p = Pacer(0, 8000)
+    assert p.tpm == 8000
+    p.wait(100); p.wait(100)       # under the window: no blocking, tokens tracked
+    assert sum(t for _, t in p._window) == 200
+
+
+# ---- cold/warm failover nonce (STEP-17, D27) -------------------------------
+
+def test_cold_warm_prefixes_deterministic_and_leading():
+    from fluxbench.runner import cold_warm_prefixes
+    cold, warm = cold_warm_prefixes("triage_5xx", 42)
+    assert cold == warm                      # same prefix; cache state differs at send
+    assert cold.startswith("[session ")      # nonce is at the START (cold == cache miss)
+    assert cold_warm_prefixes("triage_5xx", 42) == (cold, warm)   # replayable
+    assert cold_warm_prefixes("check_commit", 42)[0] != cold       # per-task nonce
+
+
+# ---- analyze: rate-limited / infeasible excluded (STEP-17) -----------------
+
+def test_analyze_split_excludes_rate_limited_and_infeasible():
+    from analyze import _split
+    rows = [{"f1": 1.0, "success": True}, {"rate_limited": True}, {"infeasible": True}]
+    scored, rl, inf = _split(rows)
+    assert len(scored) == 1 and rl == 1 and inf == 1
+
+
 # ---- budget: M2 bias guard -------------------------------------------------
 
 def test_m2_bias_guard():

@@ -82,6 +82,7 @@ class TaskRun:
     latency_ms_per_turn: list[float]
     errors: list[str]
     tool_calls_made: list[str]
+    rate_limited: bool = False  # a 429 survived the retry: excluded from M2/M6, not a failure
 
 
 # ---- scoring ---------------------------------------------------------------
@@ -145,6 +146,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
     failover_happened = False
     failover_to: str | None = None
     errors: list[str] = []
+    rate_limited = False
     answer = ""
 
     for _ in range(task.max_turns):
@@ -152,6 +154,13 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
                                        session_id=session_id, task_id=task_id)
         latencies.append(res.latency_ms)
         h = res.headers
+        if res.status == 429:
+            # A 429 that outlived the client's Retry-After retry is a budget
+            # outcome, not a wrong answer: record it and exclude the run from
+            # M2/M6 downstream (never count it as a task failure).
+            rate_limited = True
+            errors.append("rate_limited: 429 after retry")
+            break
         if res.status != 200:
             errors.append(f"turn status {res.status}: {res.error}")
             break
@@ -205,7 +214,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         tools_sent=tools_sent, prefix_changes=prefix_changes, offloaded_bytes=offloaded,
         deref_hops=deref, failover_happened=failover_happened, failover_to=failover_to,
         latency_ms_per_turn=latencies, errors=errors,
-        tool_calls_made=world.tool_names_called(),
+        tool_calls_made=world.tool_names_called(), rate_limited=rate_limited,
     )
 
 
