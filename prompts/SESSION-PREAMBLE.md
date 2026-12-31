@@ -1,6 +1,6 @@
 # Session preamble (paste first in every new Claude Code session)
 
-You are pair-programming on FluxCascade with me (Richa). Before doing anything:
+You are pair-programming on FluxCascade with me (Ritwik). Before doing anything:
 1. Read `CLAUDE.md`, then `docs/06-DECISIONS.md` and `docs/01-SCOPE.md`.
 2. Read the docs named in the step prompt I paste next.
 3. Implement **only** that step. If something in the step conflicts with an ADR, or you want to deviate, stop and ask me first.

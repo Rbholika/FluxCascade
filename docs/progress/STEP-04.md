@@ -19,7 +19,7 @@
 - Unit tests: headers present; `X-Flux-Trace-Id` equals the `gateway.request` span's trace ID (in-memory exporter); client-cancel propagates (handler returns after ctx cancel).
 
 ## Deviations / notes
-- **D26 (new ADR):** the go.mod directive moved 1.23 → **1.26**. The OTel OTLP exporter transitively requires `grpc-gateway v2.34.0` and `golang.org/x/net v0.63.0`, both needing go 1.26; `go mod tidy` forces it. Richa approved the bump (keep current OTel). CI selects Go via `go-version-file`, so it installs 1.26 automatically; preflight (≥1.23) still passes.
+- **D26 (new ADR):** the go.mod directive moved 1.23 → **1.26**. The OTel OTLP exporter transitively requires `grpc-gateway v2.34.0` and `golang.org/x/net v0.63.0`, both needing go 1.26; `go mod tidy` forces it. Ritwik approved the bump (keep current OTel). CI selects Go via `go-version-file`, so it installs 1.26 automatically; preflight (≥1.23) still passes.
 - otelhttp v0.73 names its own server span by semconv, not the operation string, so the `gateway.request` span is started explicitly in middleware (also matches docs/11's span tree).
 - Router is a single-provider stub; breaker + real failover land in STEP-13.
 

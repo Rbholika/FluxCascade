@@ -8,11 +8,11 @@
 - New/changed ADRs: none added. Applied D1, D6, D11, D12, D14, D17, D23, D24, D25.
 - Measurements added (docs/18): two **estimated-token** environment facts (full_catalog ≈ 42,426 vs per_task k=8 ≈ 1,316, chars/4). No M-series *results* — Day-4 outputs (failover headers, breaker states, transpiler goldens) are deterministic unit behavior; TTFT/failover-rate numbers are bench outputs (STEP-16/17). `evals/config/limits.yaml`: real console limits are recorded (from console 2026-12-30); only **list prices** remain `TBD (V14, STEP-16)`.
 - Blockers / risks:
-  - **Not pushed from here** — auto-mode blocks `git push`; Richa must push. CI has not run on GitHub for Day-4 commits.
+  - **Not pushed from here** — auto-mode blocks `git push`; Ritwik must push. CI has not run on GitHub for Day-4 commits.
   - **STEP-14 checkpoint resolved**: console limits pasted + recorded in `limits.yaml`; live smoke PASS (Groq/Ollama/failover). Remaining non-blockers: list prices in `limits.yaml` are `TBD (V14, STEP-16)`; the RPD/TPM budget guard wiring lands with STEP-16.
   - Per-request `X-Flux-Chaos` override is not wired (would need request-time re-wrapping of a shared router); chaos is config-driven (build-time decorator), which is what `smoke-real` uses. Flagged in STEP-14.md.
   - Minor deviation: the three provider files are cited constants + docs (not constructors) to avoid a `provider`↔compat import cycle; the gateway builds the clients. Flagged.
 - Plan for tomorrow (Day 5): STEP-15 → STEP-17 (per prompts), ending at the Day-5 checkpoint where flux-bench must run.
 
-## Action for Richa (checkpoint)
+## Action for Ritwik (checkpoint)
 Please `git push` and confirm CI goes green on GitHub, then say **continue** for Day 5. Day-4 commits: `708dbd2` (fix: offload degrades), `84649d4` (STEP-12), `7e6cf46` (STEP-13), `4476232` (STEP-14), `70c5a53` (day-4 summary), `5106256` (real limits + model choices + budget findings), and the STEP-14-completion commit that follows (smoke PASS recorded, D27, OTLP loopback fix). STEP-14 is acceptance-complete; `llama3.2:3b` is the chosen backup and the live smoke passed. Infra is stopped (`make down`).

@@ -16,8 +16,8 @@
 - `git status` → only new source files; no `.venv`/caches.
 
 ## Deviations / notes
-- Module path uses `FluxCascade` capitalization (matches the GitHub repo name), per Richa.
-- LICENSE copyright holder edited by Richa to "Ritwik".
+- Module path uses `FluxCascade` capitalization (matches the GitHub repo name), per Ritwik.
+- LICENSE copyright holder edited by Ritwik to "Ritwik".
 
 ## Teach-back (3 choices, <= 3 lines each)
 1. **OS detection in one Makefile.** `$(OS)=Windows_NT` picks venv layout, python command and the race flag, so local Windows and Linux CI run the same targets with the right behavior.

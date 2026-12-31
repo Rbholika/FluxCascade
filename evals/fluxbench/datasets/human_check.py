@@ -1,7 +1,7 @@
 """Human-check a seeded sample of the query set (STEP-06 Part C, D16).
 
 LLM labels are not trusted blindly: --sample draws a fixed-seed sample of 30
-rows into human_check_sample.csv for Richa to label; --score reads the filled
+rows into human_check_sample.csv for Ritwik to label; --score reads the filled
 CSV, writes human_checked/human_agrees back to queries.jsonl, and reports the
 agreement rate (with a 95% Wilson interval) to sit next to the metric.
 
@@ -31,7 +31,7 @@ QUERIES_PATH = catalog.DATA_DIR / "queries.jsonl"
 SAMPLE_PATH = catalog.DATA_DIR / "human_check_sample.csv"
 REVIEW_PATH = catalog.DATA_DIR / "human_check_review.csv"
 FIELDS = ["id", "query", "gold_tools", "agrees", "note"]
-# Review sheet: context columns first, Richa's agrees/note kept last.
+# Review sheet: context columns first, Ritwik's agrees/note kept last.
 REVIEW_FIELDS = ["id", "query", "gold_tools", "gold_descriptions", "look_alikes", "agrees", "note"]
 TRUE = {"y", "yes", "true", "1", "agree"}
 FALSE = {"n", "no", "false", "0", "disagree"}

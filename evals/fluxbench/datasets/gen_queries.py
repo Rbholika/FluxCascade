@@ -5,7 +5,7 @@ tool ids). We show the model a window of the catalog (real tools + some
 distractors as decoys) and ask for requests whose gold tools are REAL ids, so
 distractors act as hard negatives. Output: evals/data/queries.jsonl.
 
-Only public tool-catalog text is sent to the free tier — never Richa's logs,
+Only public tool-catalog text is sent to the free tier — never Ritwik's logs,
 code or personal data (docs/08 §8.2). gold tools are validated to exist; invalid
 rows are dropped and counted.
 
@@ -95,7 +95,7 @@ def max_real_requests(qcfg: dict) -> int:
 
 def load_api_key(name: str = "GEMINI_API_KEY") -> str | None:
     """Return the key from the process env, else parse it from the repo .env
-    (a dotenv mechanism Richa authorized). Never printed or logged."""
+    (a dotenv mechanism Ritwik authorized). Never printed or logged."""
     if os.environ.get(name):
         return os.environ[name]
     env = REPO_ROOT / ".env"

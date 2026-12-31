@@ -30,7 +30,7 @@ catalog:
 queries:
   target: 150                # ~150 (docs/07 §7.2)
   batch_size: 10             # queries per LLM call
-  human_check_sample: 30     # rows Richa hand-labels
+  human_check_sample: 30     # rows Ritwik hand-labels
   # Request budget guard: gen_queries aborts if planned calls exceed this.
   # Overridable by env FLUX_BENCH_MAX_REAL_REQUESTS.
   max_real_requests: 30

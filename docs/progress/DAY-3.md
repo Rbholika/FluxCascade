@@ -7,9 +7,9 @@
 - New/changed ADRs: **D24 → Accepted** (history-stateless gateway; Redis holds task tool-sets, refs, snapshots only). Applied: D1, D11 (headers/body only after first byte), D12, D15, D22, D25.
 - Measurements added: **none** to docs/18. Day-3 outputs (`X-Flux-Tools-Sent`, `X-Flux-Prefix-Hash`, `X-Flux-Offloaded-Bytes`) are deterministic functions of input or local smokes, not measured results; their effect on tokens/TTFT/prefix-change-rate is an M-series bench output (STEP-16/17).
 - Blockers / risks:
-  - **Not pushed from here** — auto-mode blocks `git push`; Richa must push. CI has not run on GitHub for Day-3 commits.
+  - **Not pushed from here** — auto-mode blocks `git push`; Ritwik must push. CI has not run on GitHub for Day-3 commits.
   - STEP-11 added a *subset* of tool-call transpilation to drive its own loop; STEP-12 still owns golden round-trips and the Anthropic side. Flagged in STEP-11.md.
 - Plan for tomorrow (Day 4): STEP-12 → STEP-14 (full tool-call transpilation + goldens, snapshots/session store completion, then the limits + Ollama HUMAN CHECKPOINT at STEP-14).
 
-## Action for Richa (checkpoint)
+## Action for Ritwik (checkpoint)
 Please `git push` and confirm CI goes green on GitHub, then say **continue**. Day-3 commits: `41aeb51` (doc fix), `68f6705` (STEP-09), `440d3a3` (STEP-10), `1bd93c8` (STEP-11). Infra has been stopped (`make down`).

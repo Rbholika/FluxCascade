@@ -1,6 +1,6 @@
 # STEP 14: Real providers (Groq, Ollama, Gemini) + chaos decorator — ✅ ACCEPTANCE COMPLETE
 
-**HUMAN CHECKPOINT step.** Richa supplied: 16 GB RAM, 4 GB VRAM (RTX 3050 Laptop) + Ollama guardrails, then the real Groq/Gemini console limits (in `limits.yaml`, from console 2026-12-30) and ran the live smoke (2026-12-31). All acceptance criteria now pass against real providers.
+**HUMAN CHECKPOINT step.** Ritwik supplied: 16 GB RAM, 4 GB VRAM (RTX 3050 Laptop) + Ollama guardrails, then the real Groq/Gemini console limits (in `limits.yaml`, from console 2026-12-30) and ran the live smoke (2026-12-31). All acceptance criteria now pass against real providers.
 
 ## Live smoke result — PASS (2026-12-31, synthetic prompts only, dry-run count 3)
 | Scenario | X-Flux-Provider | X-Flux-Failover | X-Flux-Attempts |
@@ -42,7 +42,7 @@ cmd/gateway: routed provider with an unset key env → startup error naming the 
   set-key providers build.
 scripts/smoke_real.sh: `bash -n` clean. limits.yaml: parses.
 ```
-Acceptance criteria needing live providers — **PASS** via `make smoke-real` on Richa's machine
+Acceptance criteria needing live providers — **PASS** via `make smoke-real` on Ritwik's machine
 (2026-12-31): Groq response, Ollama response, and failover with `X-Flux-Provider: ollama` +
 `X-Flux-Failover: 1` (see the live-smoke table at the top). Console limits are now recorded in
 `limits.yaml` (from console, 2026-12-30). Also verified later: `telemetry.loopbackToIPv4` unit test.

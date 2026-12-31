@@ -29,7 +29,7 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-21 | todo | | | |
 | STEP-22 | todo | | | day-7 final |
 
-## Open questions for Richa
+## Open questions for Ritwik
 - None open.
 
 ## Decisions applied this run
@@ -37,4 +37,4 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 - D21, D22 → already Accepted; applied in compose (infra-only profiles, mem limits; Redis LRU working set).
 - D24 → Accepted and applied in STEP-09 (history-stateless gateway; Redis holds task tool sets only).
 - D25 → applied in STEP-02 (API key → role mask, constant-time).
-- D26 → Accepted (new, STEP-04): go.mod directive 1.23 → 1.26 for the OTel OTLP exporter's transitive deps. Richa approved.
+- D26 → Accepted (new, STEP-04): go.mod directive 1.23 → 1.26 for the OTel OTLP exporter's transitive deps. Ritwik approved.

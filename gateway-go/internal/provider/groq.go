@@ -17,7 +17,7 @@ const GroqKeyEnv = "GROQ_API_KEY"
 
 // Groq is FluxCascade's primary (OpenAI wire). The default primary is
 // "openai/gpt-oss-20b": it supports tool use (V1 tool-use table: tool use yes,
-// parallel tool use no) and is available on Richa's free tier, where
+// parallel tool use no) and is available on Ritwik's free tier, where
 // llama-3.3-70b-versatile is NOT (console, 2026-12-30; see limits.yaml). A
 // tool+parallel-capable fallback is "qwen/qwen3.8-27b". Set via
 // FLUX_PRIMARY_MODEL. Groq's rate-limit headers (x-ratelimit-*, retry-after)

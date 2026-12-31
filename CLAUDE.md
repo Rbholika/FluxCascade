@@ -1,6 +1,6 @@
 # FluxCascade: Claude Code context
 
-FluxCascade is an **AI gateway and MCP tool virtualizer** that sits underneath production agents. It is a 7-day portfolio project that its author (Richa, backend engineer) must be able to defend line by line in interviews. **Teach while building: no black-box code.** Explain non-obvious choices in short code comments and in the commit body.
+FluxCascade is an **AI gateway and MCP tool virtualizer** that sits underneath production agents. It is a 7-day portfolio project that its author (Ritwik, backend engineer) must be able to defend line by line in interviews. **Teach while building: no black-box code.** Explain non-obvious choices in short code comments and in the commit body.
 
 It solves two problems:
 1. **Token bloat and tool confusion:** agents with many MCP tools resend every schema each turn, and large tool outputs get resent on later turns.
