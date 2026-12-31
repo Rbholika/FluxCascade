@@ -55,6 +55,14 @@ class Pacer:
             self._window.append((time.monotonic(), est_tokens))
         self._last = time.monotonic()
 
+    def correct_last(self, actual_tokens: int) -> None:
+        """Replace the just-enqueued estimate with the actual tokens the provider
+        billed (usage.prompt_tokens + completion_tokens). Keeps the rolling window
+        honest: the pre-request figure is only an estimate of the UPSTREAM prompt."""
+        if self.tpm and self._window and actual_tokens > 0:
+            ts, _ = self._window[-1]
+            self._window[-1] = (ts, actual_tokens)
+
 # X-Flux-* response headers (gateway telemetry/headers.go). Kept here as the
 # agent's contract with the gateway so a rename shows up as a test failure.
 FLUX_HEADERS = {
@@ -122,16 +130,20 @@ class GatewayClient:
         return r.json()
 
     def chat(self, messages: list[dict], tools: list[dict], *, strategy: str,
-             session_id: str, task_id: str = "") -> ChatResult:
+             session_id: str, task_id: str = "", max_tokens: int = 0,
+             est_tokens: int = 0) -> ChatResult:
         headers = {**self._auth(), "X-Flux-Strategy": strategy, "X-Flux-Session-Id": session_id}
         if task_id:
             headers["X-Flux-Task-Id"] = task_id
-        body = {"model": "flux", "stream": False, "messages": messages, "tools": tools}
+        body: dict = {"model": "flux", "stream": False, "messages": messages, "tools": tools}
+        if max_tokens > 0:
+            body["max_tokens"] = max_tokens
         if self.pacer:
-            # est request tokens from the serialized body (chars/4) so TPM pacing
-            # accounts for the growing history + tool schemas, not just a flat rate.
-            est_tokens = (len(json.dumps(body, separators=(",", ":"))) + 3) // 4
-            self.pacer.wait(est_tokens)
+            # Pace on what the gateway sends UPSTREAM, not the client body (which
+            # always carries the full candidate catalog). The caller passes a
+            # strategy-aware per-turn estimate; a fallback keeps mock paths working.
+            est = est_tokens if est_tokens > 0 else (len(json.dumps(body, separators=(",", ":"))) + 3) // 4
+            self.pacer.wait(est + max_tokens)
         t0 = time.perf_counter()
         r = self._client.post(f"{self.base_url}/v1/chat/completions", json=body, headers=headers)
         # Honor Retry-After once if the gateway returns 429 (all providers limited);
@@ -166,11 +178,15 @@ class GatewayClient:
             except json.JSONDecodeError:
                 parsed = {}
             calls.append(ToolCall(id=tc.get("id", ""), name=fn.get("name", ""), arguments=parsed))
+        usage = data.get("usage") or {}
+        if self.pacer:  # correct the window with actual billed tokens (output incl.)
+            actual = int(usage.get("prompt_tokens", 0) or 0) + int(usage.get("completion_tokens", 0) or 0)
+            self.pacer.correct_last(actual)
         return ChatResult(
             content=msg.get("content") or "",
             tool_calls=calls,
             finish_reason=choice.get("finish_reason", ""),
-            usage=data.get("usage") or {},
+            usage=usage,
             headers=flux,
             latency_ms=latency,
         )

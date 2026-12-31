@@ -70,6 +70,34 @@ def _dirty(rows: list[dict]) -> bool:
     return any(r.get("dirty") for r in rows)
 
 
+def _hybrid_rc_mrr(path: Path) -> tuple[float, float] | None:
+    """(recall@5, MRR) for the hybrid mode in a retrieval-ablation file, or None."""
+    hyb = [r for r in _load(path) if r.get("strategy") == "hybrid"]
+    if not hyb:
+        return None
+    return (stats.mean([r["recall_at_5"] for r in hyb]),
+            stats.mean([r["reciprocal_rank"] for r in hyb]))
+
+
+def _retrieval_reproduction_note() -> str:
+    """Compare the published retrieval-ablation run with any scratch re-run, computing
+    BOTH values from the files (no hardcoded numbers). We use an exact scan (pg_search
+    BM25 + pgvector, no ANN), so the note only reports the two values + SHAs; it makes
+    no tie/ANN claim (fix #3)."""
+    pub = [Path(p) for p in glob.glob(str(PUBLISHED_DIR / "*_retrieval-ablation_*.jsonl"))]
+    scr = [Path(p) for p in glob.glob(str(RESULTS_DIR / "*_retrieval-ablation_*.jsonl"))]
+    if not pub or not scr:
+        return ""
+    pp, sp = max(pub), max(scr)  # lexical max = newest by date-prefixed filename
+    pr, sr = _hybrid_rc_mrr(pp), _hybrid_rc_mrr(sp)
+    if not pr or not sr:
+        return ""
+    psha, ssha = pp.stem.rpartition("_")[2], sp.stem.rpartition("_")[2]
+    return (f"\n\n_Table A retrieval cites the published run. Published ({psha}): hybrid "
+            f"recall@5={pr[0]:.3f}, MRR={pr[1]:.3f}. STEP-17 re-run ({ssha}): recall@5={sr[0]:.3f}, "
+            f"MRR={sr[1]:.3f}. Both computed from the files; retrieval is an exact scan (no ANN)._")
+
+
 def _footnote(files: dict[str, Path], rows_by: dict[str, list[dict]]) -> str:
     parts = []
     for scn, path in files.items():
@@ -77,24 +105,22 @@ def _footnote(files: dict[str, Path], rows_by: dict[str, list[dict]]) -> str:
         tag = " (DIRTY/scratch)" if _dirty(rows_by.get(scn, [])) else ""
         parts.append(f"`{path.name}` sha={sha}{tag}")
     note = "_On a synthetic benchmark. Sources: " + "; ".join(parts) + "._"
-    if "retrieval-ablation" in files and "d10d584" in files["retrieval-ablation"].name:
-        note += ("\n\n_Table A retrieval cites the published run (d10d584). A STEP-17 "
-                 "re-run (171ef98) reproduced hybrid recall@5=0.683 and MRR=0.546 vs the "
-                 "published 0.538: recall@5 is identical; the small MRR gap is top-5 "
-                 "ordering variance (ANN tie-breaking on re-seed), not a recall change._")
+    if "retrieval-ablation" in files:
+        note += _retrieval_reproduction_note()
     return note
 
 
 # ---- tables ----------------------------------------------------------------
 
 def _split(rows: list[dict]) -> tuple[list[dict], int, int]:
-    """(scored rows, rate_limited excluded, infeasible excluded). A 429 that
-    survived the retry and an infeasible cell are not task failures — they are
-    excluded from M2/M6 and reported as counts (§7.2, §7.5)."""
-    scored = [r for r in rows if not r.get("rate_limited") and not r.get("infeasible")]
-    rl = sum(1 for r in rows if r.get("rate_limited"))
+    """(scored rows, excluded count, infeasible count). A 429 that survived the
+    retry, an Ollama ctx_risk turn, and an infeasible cell are not task failures —
+    they are excluded from M2/M6 and reported as counts (§7.2, §7.5)."""
+    scored = [r for r in rows
+              if not r.get("rate_limited") and not r.get("ctx_risk") and not r.get("infeasible")]
+    excl = sum(1 for r in rows if r.get("rate_limited") or r.get("ctx_risk"))
     inf = sum(1 for r in rows if r.get("infeasible"))
-    return scored, rl, inf
+    return scored, excl, inf
 
 
 def table_a(files, rows_by) -> str:
@@ -115,16 +141,16 @@ def table_a(files, rows_by) -> str:
     # selection F1 (M2) from agent scenarios that score tool calls
     for scn in ("select-full-vs-rag", "strategy-sweep"):
         for cond, rows in _by_condition(rows_by.get(scn, [])).items():
-            scored, rl, inf = _split(rows)
+            scored, excl_n, inf = _split(rows)
             if not scored:
-                excl = f"rl={rl},inf={inf}"
+                excl = f"excl={excl_n},inf={inf}"
                 out.append(f"| {scn}:{cond} | – | – | – | – | – | 0 | {excl} | {_upstream_label(rows)} |")
                 continue
             f1 = stats.mean([x.get("f1", 0.0) for x in scored])
             f1e = stats.mean([x.get("f1_equiv", 0.0) for x in scored])
             exact = sum(1 for x in scored if x.get("f1", 0.0) >= 0.999)
             w = stats.rate(exact, len(scored))
-            excl = f"rl={rl},inf={inf}" if (rl or inf) else "0"
+            excl = f"excl={excl_n},inf={inf}" if (excl_n or inf) else "0"
             out.append(f"| {scn}:{cond} | – | – | {f1:.3f} | {f1e:.3f} | "
                        f"{w['value']:.2f} [{w['wilson95'][0]:.2f}, {w['wilson95'][1]:.2f}] | "
                        f"{len(scored)} | {excl} | {_upstream_label(scored)} |")
@@ -179,28 +205,43 @@ def table_d(files, rows_by) -> str:
            "|---|---|---|---|---|---|"]
     for scn in ("chaos-429-storm", "chaos-ttft-spike", "chaos-midstream", "real-free-tier"):
         for cond, rows in _by_condition(rows_by.get(scn, [])).items():
-            scored, rl, inf = _split(rows)
+            scored, excl_n, inf = _split(rows)
             if not scored:
-                out.append(f"| {scn}:{cond} | – | – | 0 | rl={rl},inf={inf} | {_upstream_label(rows)} |")
+                out.append(f"| {scn}:{cond} | – | – | 0 | excl={excl_n},inf={inf} | {_upstream_label(rows)} |")
                 continue
             succ = sum(1 for x in scored if x.get("success"))
             r = stats.rate(succ, len(scored))
-            excl = f"rl={rl},inf={inf}" if (rl or inf) else "0"
+            excl = f"excl={excl_n},inf={inf}" if (excl_n or inf) else "0"
             out.append(f"| {scn}:{cond} | {r['value']:.2f} | "
                        f"[{r['wilson95'][0]:.2f}, {r['wilson95'][1]:.2f}] | {len(scored)} | "
                        f"{excl} | {_upstream_label(scored)} |")
-    # failover tax (mock failover-tax + real-failover-tax)
-    ft = rows_by.get("failover-tax", []) + rows_by.get("real-failover-tax", [])
-    if ft:
-        out += ["", "| failover tax | backup cache | Δ tokens (mean) | Δ ms (mean) | Δ usd | N | upstream |",
+    # failover tax (mock failover-tax + real-failover-tax). N = tasks per cache state.
+    for scn in ("failover-tax", "real-failover-tax"):
+        ft = rows_by.get(scn, [])
+        if not ft:
+            continue
+        out += ["", f"**{scn}** — failover tax vs baseline (same nonce prefix), per cache state:", "",
+                "| tax | backup cache | Δ tokens (mean) | Δ ms (mean) | Δ usd | N tasks | upstream |",
                 "|---|---|---|---|---|---|---|"]
-        by_cache = collections.defaultdict(list)
+        by_cache: dict[str, list[dict]] = collections.defaultdict(list)
         for r in ft:
             by_cache[r["failover"].get("backup_cache", "?")].append(r)
+        tax_tok = {}
+        tax_ms = {}
         for cache, rs in by_cache.items():
-            dt = stats.mean([x["failover"]["tax"]["tokens"] for x in rs])
-            dms = stats.mean([x["failover"]["tax"]["ms"] for x in rs])
-            out.append(f"| M7 | {cache} | {dt:.0f} | {dms:.1f} | TBD | {len(rs)} | {_upstream_label(rs)} |")
+            tax_tok[cache] = stats.mean([x["failover"]["tax"]["tokens"] for x in rs])
+            tax_ms[cache] = stats.mean([x["failover"]["tax"]["ms"] for x in rs])
+            out.append(f"| M7 | {cache} | {tax_tok[cache]:.0f} | {tax_ms[cache]:.1f} | TBD | "
+                       f"{len(rs)} | {_upstream_label(rs)} |")
+        # cold-warm = the Ollama prompt-cache component, separate from provider speed (fix #2d)
+        if "cold" in tax_ms and "warm" in tax_ms:
+            out.append(f"| M7 cache (cold−warm) | Ollama only | {tax_tok['cold']-tax_tok['warm']:.0f} | "
+                       f"{tax_ms['cold']-tax_ms['warm']:.1f} | – | "
+                       f"{min(len(by_cache['cold']), len(by_cache['warm']))} | ollama |")
+        wm = [r["failover"].get("warmup_ms") for r in ft if r["failover"].get("warmup_ms") is not None]
+        if wm:
+            out.append(f"\n_Model warm-up excluded from the pairs: warmup_ms={wm[0]:.1f} "
+                       f"(first Ollama load, measured separately)._")
     return "\n".join(out)
 
 

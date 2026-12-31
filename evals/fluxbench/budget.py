@@ -24,6 +24,9 @@ from .scenarios import Scenario, task_paths
 from .tools import World, call_tool
 
 DEFAULT_K = 8  # FLUX_RETRIEVE_K default (config.go defaultRetrieveK)
+# Real runs cap completions so (a) Ollama's 4096 context has a known reservation
+# and (b) Groq TPM accounting (output, incl. reasoning, counts) is bounded.
+REAL_MAX_TOKENS = 512
 # Offloading replaces a tool result over FLUX_OFFLOAD_THRESHOLD bytes with a ref +
 # a short projection; config.go defaults (defaultOffloadThreshold/PreviewChars).
 DEFAULT_OFFLOAD_THRESHOLD = 4096
@@ -115,21 +118,24 @@ def est_task_turn_tokens(task: Task, strategy: str, k: int = DEFAULT_K, *,
 
 def feasibility_task(task: Task, strategy: str, provider: str, model: str,
                      k: int = DEFAULT_K, *, offload_on: bool = True,
-                     threshold: int = DEFAULT_OFFLOAD_THRESHOLD) -> tuple[bool, str, int]:
-    """Per-turn feasibility for one task on one provider: the worst-case turn must
-    fit TPM (hosted) or context (Ollama). Never truncates — over the limit is
-    infeasible (we never rely on Ollama context-shift to drop tokens, §7.5)."""
+                     threshold: int = DEFAULT_OFFLOAD_THRESHOLD,
+                     reserve: int = 0) -> tuple[bool, str, int]:
+    """Per-turn feasibility for one task on one provider: worst-case turn PLUS the
+    completion reservation (`reserve` = max_tokens) must fit TPM (hosted; output
+    counts) or context (Ollama; ctx must hold prompt + max_tokens). Never
+    truncates — over the limit is infeasible (no reliance on context-shift, §7.5)."""
     max_turn, _ = est_task_turn_tokens(task, strategy, k, offload_on=offload_on, threshold=threshold)
+    need = max_turn + reserve
     lim = model_limits(provider, model)
     if lim.get("local"):
         ctx = lim.get("context")
-        if ctx and max_turn > ctx:
-            return False, f"infeasible: worst turn {max_turn} tok > {provider} context {ctx}", max_turn
-        return True, f"feasible: worst turn {max_turn} tok <= context {ctx}", max_turn
+        if ctx and need > ctx:
+            return False, f"infeasible: worst turn {max_turn}+{reserve} tok > {provider} context {ctx}", max_turn
+        return True, f"feasible: worst turn {max_turn}+{reserve} tok <= context {ctx}", max_turn
     tpm = lim.get("tpm")
-    if tpm and max_turn > tpm:
-        return False, f"infeasible: worst turn {max_turn} tok > {provider} TPM {tpm}", max_turn
-    return True, f"feasible: worst turn {max_turn} tok <= TPM {tpm}", max_turn
+    if tpm and need > tpm:
+        return False, f"infeasible: worst turn {max_turn}+{reserve} tok > {provider} TPM {tpm}", max_turn
+    return True, f"feasible: worst turn {max_turn}+{reserve} tok <= TPM {tpm}", max_turn
 
 
 # ---- limits access (refuse on missing) -------------------------------------
@@ -214,19 +220,22 @@ def plan_requests(scn: Scenario) -> dict:
         infeasible = []
         for t in tasks:
             okp, reasonp, mt = feasibility_task(t, strat, provider, model, k,
-                                                offload_on=offload_on, threshold=thr)
+                                                offload_on=offload_on, threshold=thr,
+                                                reserve=REAL_MAX_TOKENS)
             okb = True
             if backup_lim is not None:
                 okb, reasonb, _ = feasibility_task(t, strat, scn.backup, _backup_model_id(scn.backup),
-                                                   k, offload_on=offload_on, threshold=thr)
+                                                   k, offload_on=offload_on, threshold=thr,
+                                                   reserve=REAL_MAX_TOKENS)
             if not okp:
                 infeasible.append((t.id, reasonp)); continue
             if not okb:
                 infeasible.append((t.id, reasonb)); continue
             _, tot = est_task_turn_tokens(t, strat, k, offload_on=offload_on, threshold=thr)
-            c_reqs += (t.max_turns + 1) * scn.repeats
-            c_tokens += tot * scn.repeats
-            max_req_tok = max(max_req_tok, mt)
+            nreq = (t.max_turns + 1) * scn.repeats
+            c_reqs += nreq
+            c_tokens += (tot + REAL_MAX_TOKENS * (t.max_turns + 1)) * scn.repeats  # + output budget
+            max_req_tok = max(max_req_tok, mt + REAL_MAX_TOKENS)  # output counts toward TPM
         # effective req/min = min(RPM, TPM / worst-request-tokens); the tighter wins
         eff_rpm = rpm
         if tpm and max_req_tok:
@@ -311,7 +320,8 @@ def dry_run_table(scn: Scenario) -> str:
     lines += ["", "budget:",
               f"  provider={plan['provider']} model={plan['model']}",
               f"  planned requests={plan['requests']}  (cap FLUX_BENCH_MAX_REAL_REQUESTS={max_real_requests()})",
-              f"  est total prompt tokens={plan['tokens']}",
+              f"  max_tokens per request={REAL_MAX_TOKENS} (output; reserved in feasibility + TPM)",
+              f"  est total tokens (prompt+output)={plan['tokens']}",
               f"  RPD={plan['rpd']} account_cap={plan['rpd_account_cap']} -> {pct_rpd}",
               f"  TPD={plan['tpd']} -> {pct_tpd}",
               f"  RPM={plan['rpm']} TPM={plan['tpm']} -> effective ~{eff_lo} req/min after TPM pacing",

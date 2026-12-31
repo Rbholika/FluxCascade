@@ -109,25 +109,40 @@ def scenarios_task(name: str):
 
 # ---- pacer: RPM floor + TPM window (STEP-17) -------------------------------
 
-def test_pacer_rpm_and_tpm_attributes():
+def test_pacer_per_task_on_groq_does_not_block_60s():
+    import time as _t
+
     from fluxbench.agent.client import Pacer
     assert Pacer(600).interval == 0.1
     assert Pacer(0, 0).interval == 0.0
+    # per_task ~1.6k-token requests on Groq TPM 8000: four fit the window, so no
+    # 60s TPM stall (RPM pacing off here to isolate the token window).
     p = Pacer(0, 8000)
-    assert p.tpm == 8000
-    p.wait(100); p.wait(100)       # under the window: no blocking, tokens tracked
-    assert sum(t for _, t in p._window) == 200
+    t0 = _t.monotonic()
+    for _ in range(4):
+        p.wait(1631)
+    assert _t.monotonic() - t0 < 1.0, "4 per_task requests must not trigger a 60s TPM wait"
+    assert sum(t for _, t in p._window) == 4 * 1631
+
+
+def test_pacer_correct_last_uses_actual_tokens():
+    from fluxbench.agent.client import Pacer
+    p = Pacer(0, 8000)
+    p.wait(43000)              # a wrong (body-sized) estimate
+    p.correct_last(1600)       # replaced by the real upstream usage
+    assert p._window[-1][1] == 1600
 
 
 # ---- cold/warm failover nonce (STEP-17, D27) -------------------------------
 
-def test_cold_warm_prefixes_deterministic_and_leading():
-    from fluxbench.runner import cold_warm_prefixes
-    cold, warm = cold_warm_prefixes("triage_5xx", 42)
-    assert cold == warm                      # same prefix; cache state differs at send
-    assert cold.startswith("[session ")      # nonce is at the START (cold == cache miss)
-    assert cold_warm_prefixes("triage_5xx", 42) == (cold, warm)   # replayable
-    assert cold_warm_prefixes("check_commit", 42)[0] != cold       # per-task nonce
+def test_failover_nonce_unique_and_prefix_leading():
+    from fluxbench.runner import failover_prefix, run_nonce
+    n1, n2 = run_nonce(), run_nonce()
+    assert n1 != n2                                   # unique per run (no cached-prefix reuse, #2b)
+    pfx = failover_prefix(n1, "triage_5xx")
+    assert pfx.startswith(f"[session {n1}")           # nonce at the START (cold == cache miss)
+    assert failover_prefix(n1, "triage_5xx") == pfx   # deterministic given the nonce
+    assert failover_prefix(n1, "check_commit") != pfx  # per-task
 
 
 # ---- analyze: rate-limited / infeasible excluded (STEP-17) -----------------

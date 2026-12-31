@@ -48,6 +48,21 @@ def test_rate_limited_turn_is_excluded_not_a_failure():
     assert run.rate_limited and not run.success and run.turns == 1
 
 
+def test_ollama_ctx_risk_flags_and_excludes():
+    # An Ollama-served turn whose prompt leaves no room for max_tokens is flagged
+    # ctx_risk (excluded from scoring, STEP-17 fix #4).
+    class _BigPromptOllama:
+        def chat(self, *a, **k):
+            return ChatResult("done", [], "stop",
+                              {"prompt_tokens": 3800, "completion_tokens": 10},
+                              {"provider": "ollama"}, 5.0, status=200)
+
+    task = load_task(TASKS_DIR / "triage_5xx.json")
+    run = run_task(_BigPromptOllama(), task, strategy="per_turn", upstream="groq",
+                   max_tokens=512, local_provider="ollama", local_ctx=4096)  # 3800 > 4096-512
+    assert run.ctx_risk
+
+
 def test_registry_deterministic_large_output():
     w1, w2 = World(), World()
     a = call_tool(w1, "grafana__query_loki_logs", {"query": "service=api", "limit": 200})

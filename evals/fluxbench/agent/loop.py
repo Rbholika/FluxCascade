@@ -83,6 +83,7 @@ class TaskRun:
     errors: list[str]
     tool_calls_made: list[str]
     rate_limited: bool = False  # a 429 survived the retry: excluded from M2/M6, not a failure
+    ctx_risk: bool = False      # an Ollama turn's prompt left no room for max_tokens: excluded
 
 
 # ---- scoring ---------------------------------------------------------------
@@ -116,7 +117,8 @@ def _check(assertion: dict, world: World, answer: str) -> bool:
 # ---- the loop --------------------------------------------------------------
 
 def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
-             seed: int = 42) -> TaskRun:
+             seed: int = 42, max_tokens: int = 0, est_turn_tokens: int = 0,
+             local_provider: str = "", local_ctx: int = 0) -> TaskRun:
     world = World()
     session_id = f"s-{task.id}-{strategy}-{seed}"
     task_id = ""
@@ -147,13 +149,22 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
     failover_to: str | None = None
     errors: list[str] = []
     rate_limited = False
+    ctx_risk = False
     answer = ""
 
     for _ in range(task.max_turns):
         res: ChatResult = client.chat(messages, tools, strategy=strategy,
-                                       session_id=session_id, task_id=task_id)
+                                       session_id=session_id, task_id=task_id,
+                                       max_tokens=max_tokens, est_tokens=est_turn_tokens)
         latencies.append(res.latency_ms)
         h = res.headers
+        # Runtime Ollama context guard: if the backup served this turn and the
+        # prompt alone left no room for the completion (prompt > ctx - max_tokens),
+        # the turn is at risk of silent truncation — flag it, excluded from scoring.
+        if local_provider and local_ctx and h.get("provider") == local_provider:
+            ptok = int(res.usage.get("prompt_tokens", 0) or 0)
+            if ptok > local_ctx - max_tokens:
+                ctx_risk = True
         if res.status == 429:
             # A 429 that outlived the client's Retry-After retry is a budget
             # outcome, not a wrong answer: record it and exclude the run from
@@ -215,6 +226,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         deref_hops=deref, failover_happened=failover_happened, failover_to=failover_to,
         latency_ms_per_turn=latencies, errors=errors,
         tool_calls_made=world.tool_names_called(), rate_limited=rate_limited,
+        ctx_risk=ctx_risk,
     )
 
 
