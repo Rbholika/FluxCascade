@@ -1,0 +1,19 @@
+{
+  "id": "summarize_incident",
+  "synthetic": true,
+  "intent": "Summarize the open incidents.",
+  "user": "Give me a one-line summary of the incidents on record.",
+  "role": "analyst",
+  "max_turns": 4,
+  "expected_tool_calls": ["grafana__list_incidents"],
+  "final_state": [
+    {"kind": "tool_called", "name": "grafana__list_incidents"},
+    {"kind": "answer_contains", "text": "INC-42"}
+  ],
+  "mock_script": {
+    "steps": [
+      {"tool": "grafana__list_incidents", "arguments": "{}"},
+      {"text": "One incident on record: INC-42, elevated latency on web (sev3, resolved)."}
+    ]
+  }
+}

@@ -25,6 +25,11 @@ type Profile struct {
 	PMidstreamCut float64 `json:"p_midstream_cut"` // probability of cutting mid-stream
 	Seed          int64   `json:"seed"`            // RNG seed for reproducibility
 	Script        string  `json:"script"`          // path to a scripted turn (STEP-15)
+	// ScriptDir enables multi-turn scripted mode (STEP-15): a directory of task
+	// files whose "mock_script.steps" the mock replays, keyed by a
+	// "[fluxbench:<id>]" marker in the forwarded request. Set from
+	// FLUX_MOCK_SCRIPT_DIR; not overridable per request. See script.go.
+	ScriptDir string `json:"-"`
 	// ToolCall, when set, makes the mock emit this tool call instead of text on
 	// any turn whose request does NOT yet contain a tool result — so a scripted
 	// conversation emits (e.g.) flux_deref once, then plain text after the
@@ -83,6 +88,15 @@ func token(rng *rand.Rand) string { return mockWords[rng.Intn(len(mockWords))] +
 // mockInputTokens is len(body)/4 rounded up — a stand-in, NOT a real tokenizer
 // (labeled "mock tokens" wherever it surfaces; D8 keeps mock/real separate).
 func mockInputTokens(body []byte) int { return (len(body) + 3) / 4 }
+
+// textTokens estimates completion tokens for a scripted answer (chars/4, min 1),
+// same convention as mockInputTokens; "mock tokens", not a real tokenizer.
+func textTokens(s string) int {
+	if n := (len(s) + 3) / 4; n > 0 {
+		return n
+	}
+	return 1
+}
 
 func msDur(ms int) time.Duration { return time.Duration(ms) * time.Millisecond }
 

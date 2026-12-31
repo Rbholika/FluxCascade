@@ -1,0 +1,6 @@
+{
+  "auth/token.go": "package auth\n\n// TTL was lowered from 24h to 1h in #421.\nconst TokenTTL = time.Hour\n",
+  "api/handler.go": "package api\n\n// handler returns 500 when the billing client times out; see #423.\nfunc handle(w, r) { /* ... */ }\n",
+  "billing/retry.go": "package billing\n\n// retry budget added in #418: max 3 attempts, 200ms base backoff.\nconst MaxAttempts = 3\n",
+  "deploy/manifest.yaml": "service: api\nversion: 2026.12.31-1\nreplicas: 4\nrollout: canary\n"
+}

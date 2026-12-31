@@ -1,0 +1,213 @@
+"""The reference agent loop and deterministic scoring (STEP-15, D19/D20).
+
+Flow per task: optionally open a task (per_task/core_plus_search freezes the tool
+set), then loop model -> tool calls -> mock MCP tools -> model until a final text
+answer or max_turns. The gateway is history-stateless (D24), so we resend the whole
+history each turn; the mock advances its script by counting tool results in it.
+
+Scoring is deterministic ground truth, never an LLM judge (D20):
+  * tool-selection F1 (M2): the set of tool names the model called vs the task's
+    expected calls, strict and equivalence-aware (the GitHub twins, §7.1);
+  * completion: every final-state assertion holds against the mutated world.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..datasets import equivalences
+from ..tools import World, call_tool
+from .catalog_tools import full_candidate_tools
+from .client import ChatResult, GatewayClient
+
+# API key per role (D25: role lives in server config, keyed by the bearer token).
+# The gateway must be started with the matching FLUX_API_KEYS (see run_task docs).
+ROLE_KEYS = {
+    "developer": "sk-developer", "sre": "sk-sre", "admin": "sk-admin",
+    "analyst": "sk-analyst", "all": "sk-all",
+}
+
+SYSTEM_PROMPT = (
+    "You are an on-call engineering assistant. Use the available tools to "
+    "investigate and act, then give a short final answer. Call tools only when needed."
+)
+
+
+@dataclass
+class Task:
+    id: str
+    intent: str
+    user: str
+    role: str
+    max_turns: int
+    expected_tool_calls: list[str]
+    final_state: list[dict]
+    synthetic: bool = True
+    raw: dict = field(default_factory=dict)
+
+
+def load_task(path: str | Path) -> Task:
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
+    return Task(
+        id=d["id"], intent=d.get("intent", d.get("user", "")), user=d.get("user", d.get("intent", "")),
+        role=d.get("role", "sre"), max_turns=int(d.get("max_turns", 6)),
+        expected_tool_calls=list(d.get("expected_tool_calls", [])),
+        final_state=list(d.get("final_state", [])),
+        synthetic=bool(d.get("synthetic", True)), raw=d,
+    )
+
+
+@dataclass
+class TaskRun:
+    task_id: str
+    strategy: str
+    upstream: str
+    turns: int
+    success: bool
+    assertion_failures: list[str]
+    precision: float
+    recall: float
+    f1: float
+    f1_equiv: float
+    input_tokens: int
+    output_tokens: int
+    cached_input_tokens: int
+    tools_sent: int
+    prefix_changes: int
+    offloaded_bytes: int
+    deref_hops: int
+    failover_happened: bool
+    failover_to: str | None
+    latency_ms_per_turn: list[float]
+    errors: list[str]
+    tool_calls_made: list[str]
+
+
+# ---- scoring ---------------------------------------------------------------
+
+def _prf(expected: set[str], actual: set[str], equiv: bool) -> tuple[float, float, float]:
+    if equiv:
+        expected = {equivalences.canonical(x) for x in expected}
+        actual = {equivalences.canonical(x) for x in actual}
+    tp = len(expected & actual)
+    prec = tp / len(actual) if actual else (1.0 if not expected else 0.0)
+    rec = tp / len(expected) if expected else 1.0
+    f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
+    return prec, rec, f1
+
+
+def _check(assertion: dict, world: World, answer: str) -> bool:
+    kind = assertion.get("kind")
+    if kind == "tool_called":
+        return assertion["name"] in world.tool_names_called()
+    if kind == "incident_created":
+        sub = assertion.get("title_contains", "").lower()
+        return any(sub in i["title"].lower() for i in world.incidents)
+    if kind == "message_posted":
+        ch, txt = assertion.get("channel", ""), assertion.get("text_contains", "").lower()
+        return any(ch in m["channel"] and txt in m["text"].lower() for m in world.messages)
+    if kind == "answer_contains":
+        return assertion.get("text", "").lower() in answer.lower()
+    return False
+
+
+# ---- the loop --------------------------------------------------------------
+
+def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
+             seed: int = 42) -> TaskRun:
+    world = World()
+    session_id = f"s-{task.id}-{strategy}-{seed}"
+    task_id = ""
+    if strategy in ("per_task", "core_plus_search"):
+        resp = client.open_task(task.intent, strategy, session_id)
+        session_id, task_id = resp["session_id"], resp["task_id"]
+
+    # First user turn. In mock mode a benign marker tells the mock which task
+    # script to replay; it is the only thing that reaches the mock through the
+    # gateway (no client headers are forwarded). Real upstreams never see it.
+    user_text = task.user
+    if upstream == "mock":
+        user_text = f"{user_text} [fluxbench:{task.id}]"
+    messages: list[dict] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_text},
+    ]
+    # A naive agent offers its whole catalog; the gateway decides what to send
+    # upstream per strategy (full_catalog passes this through, per_task shrinks it).
+    tools = list(full_candidate_tools())
+
+    latencies: list[float] = []
+    in_tok = out_tok = cached_tok = 0
+    tools_sent = offloaded = deref = 0
+    prefix_changes = 0
+    last_prefix = ""
+    failover_happened = False
+    failover_to: str | None = None
+    errors: list[str] = []
+    answer = ""
+
+    for _ in range(task.max_turns):
+        res: ChatResult = client.chat(messages, tools, strategy=strategy,
+                                       session_id=session_id, task_id=task_id)
+        latencies.append(res.latency_ms)
+        h = res.headers
+        if res.status != 200:
+            errors.append(f"turn status {res.status}: {res.error}")
+            break
+        in_tok += int(res.usage.get("prompt_tokens", 0) or 0)
+        out_tok += int(res.usage.get("completion_tokens", 0) or 0)
+        cached_tok += int(res.usage.get("cached_input_tokens", 0) or 0)
+        tools_sent = max(tools_sent, _int(h.get("tools_sent")))
+        offloaded += _int(h.get("offloaded_bytes"))
+        deref += _int(h.get("deref_hops"))
+        if _int(h.get("failover")) > 0:
+            failover_happened = True
+            failover_to = h.get("provider") or failover_to
+        ph = h.get("prefix_hash", "")
+        if ph and last_prefix and ph != last_prefix:
+            prefix_changes += 1
+        if ph:
+            last_prefix = ph
+
+        if res.finish_reason == "tool_calls" and res.tool_calls:
+            # Record the assistant message, then each tool result, then loop.
+            messages.append({
+                "role": "assistant", "content": res.content or None,
+                "tool_calls": [{"id": tc.id, "type": "function",
+                                "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)}}
+                               for tc in res.tool_calls],
+            })
+            for tc in res.tool_calls:
+                result = call_tool(world, tc.name, tc.arguments)
+                messages.append({"role": "tool", "tool_call_id": tc.id,
+                                 "content": json.dumps(result)})
+            continue
+
+        answer = res.content
+        break
+
+    # Score.
+    expected = set(task.expected_tool_calls)
+    actual = set(world.tool_names_called())
+    prec, rec, f1 = _prf(expected, actual, equiv=False)
+    _, _, f1e = _prf(expected, actual, equiv=True)
+    failures = [json.dumps(a) for a in task.final_state if not _check(a, world, answer)]
+
+    return TaskRun(
+        task_id=task.id, strategy=strategy, upstream=upstream,
+        turns=len(latencies), success=not failures and not errors,
+        assertion_failures=failures, precision=prec, recall=rec, f1=f1, f1_equiv=f1e,
+        input_tokens=in_tok, output_tokens=out_tok, cached_input_tokens=cached_tok,
+        tools_sent=tools_sent, prefix_changes=prefix_changes, offloaded_bytes=offloaded,
+        deref_hops=deref, failover_happened=failover_happened, failover_to=failover_to,
+        latency_ms_per_turn=latencies, errors=errors,
+        tool_calls_made=world.tool_names_called(),
+    )
+
+
+def _int(s: str | None) -> int:
+    try:
+        return int(s) if s else 0
+    except (TypeError, ValueError):
+        return 0

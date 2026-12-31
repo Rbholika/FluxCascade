@@ -1,0 +1,5 @@
+[
+  {"sha": "a1b2c3d", "author": "dev-sam", "ts": "2026-12-31T09:40:00Z", "msg": "auth: tighten token TTL (#421)"},
+  {"sha": "e4f5a6b", "author": "dev-amy", "ts": "2026-12-30T22:10:00Z", "msg": "billing: add retry budget (#418)"},
+  {"sha": "b7c8d9e", "author": "dev-lee", "ts": "2026-12-30T18:05:00Z", "msg": "api: wip 5xx handling (#423)"}
+]

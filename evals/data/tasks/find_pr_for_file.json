@@ -1,0 +1,19 @@
+{
+  "id": "find_pr_for_file",
+  "synthetic": true,
+  "intent": "Find the pull request that changed auth/token.go.",
+  "user": "Which pull request last changed auth/token.go? Give me the PR number.",
+  "role": "developer",
+  "max_turns": 5,
+  "expected_tool_calls": ["github-official__list_pull_requests"],
+  "final_state": [
+    {"kind": "tool_called", "name": "github-official__list_pull_requests"},
+    {"kind": "answer_contains", "text": "#421"}
+  ],
+  "mock_script": {
+    "steps": [
+      {"tool": "github-official__list_pull_requests", "arguments": "{\"state\":\"all\"}"},
+      {"text": "PR #421 (\"Tighten auth token TTL\") last changed auth/token.go."}
+    ]
+  }
+}

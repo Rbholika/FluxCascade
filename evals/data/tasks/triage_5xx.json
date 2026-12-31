@@ -1,0 +1,21 @@
+{
+  "id": "triage_5xx",
+  "synthetic": true,
+  "intent": "Triage a 5xx spike on the api service and open an incident with the root cause.",
+  "user": "We're seeing a 5xx spike on the api service. Investigate the logs and open an incident with the root cause.",
+  "role": "sre",
+  "max_turns": 6,
+  "expected_tool_calls": ["grafana__query_loki_logs", "grafana__create_incident"],
+  "final_state": [
+    {"kind": "tool_called", "name": "grafana__query_loki_logs"},
+    {"kind": "incident_created", "title_contains": "5xx"},
+    {"kind": "answer_contains", "text": "root cause"}
+  ],
+  "mock_script": {
+    "steps": [
+      {"tool": "grafana__query_loki_logs", "arguments": "{\"query\":\"service=api\",\"limit\":\"200\"}"},
+      {"tool": "grafana__create_incident", "arguments": "{\"title\":\"api 5xx spike\",\"severity\":\"sev2\",\"body\":\"root cause: bad deploy #423\"}"},
+      {"text": "Root cause: a bad deploy (#423) raised api 5xx errors. Opened incident for the api 5xx spike."}
+    ]
+  }
+}

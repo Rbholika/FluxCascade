@@ -20,7 +20,7 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-12 | done | see git log | progress/STEP-12.md | OpenAI↔canonical↔Anthropic transpiler (tool calls, streamed-arg assembly, id remap, same-role merge, thinking-tax); /v1/messages; anthropiccompat; 8 golden round-trips; cross-format acceptance green |
 | STEP-13 | done | see git log | progress/STEP-13.md | own circuit breaker (D23) + TTFT-guarded failover router (D11); failover only before first byte; 4xx not a breaker failure; cross-format failover; /debug/breakers; goroutine-leak checked |
 | STEP-14 | done | see git log | progress/STEP-14.md | Groq/Ollama/Gemini cited configs + chaos decorator (D17); key-env resolution + fail-fast; rate-limit header spans (V1); real console limits in limits.yaml (2026-12-30; list prices TBD V14); live smoke PASS — groq/ollama/failover(1). Primary openai/gpt-oss-20b, backup llama3.2:3b |
-| STEP-15 | todo | | | |
+| STEP-15 | done | see git log | progress/STEP-15.md | reference agent (D19) + mock MCP registry (11 tools, fixtures, large logs) + 6 scripted tasks; mock multi-turn script mode (marker + script dir); X-Flux-Deref-Hops (non-stream); 6/6 tasks pass e2e on mocks per_task, F1=1.0; full_catalog 248 tools / per_task 9 (sre) |
 | STEP-16 | todo | | | |
 | STEP-17 | todo | | | day-5 checkpoint; bench must run by now |
 | STEP-18 | todo | | | stretch, only after "do stretch" |

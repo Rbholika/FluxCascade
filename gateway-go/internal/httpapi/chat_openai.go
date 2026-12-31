@@ -8,9 +8,12 @@ import (
 	"io"
 	"net/http"
 
+	"strconv"
+
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/transpile/openai"
 )
 
@@ -144,9 +147,15 @@ func (s *Server) serveWithLoop(r *http.Request, w http.ResponseWriter, pr *prepR
 		return
 	}
 
-	// Non-streaming: assemble one completion. Final-hop client tool calls must
-	// reach the client as an assistant message with tool_calls + finish_reason
-	// "tool_calls" (STEP-12 non-streamed fidelity, VERIFY V7).
+	// Non-streaming: nothing is written to the body until writeJSON below, so the
+	// deref-hop count (known only now) can still go out as a response header —
+	// parity with the streaming path's SSE comment. The reference agent (STEP-15)
+	// uses non-streaming and reads this header for its run summary.
+	w.Header().Set(telemetry.HdrDerefHops, strconv.Itoa(res.Hops))
+
+	// Assemble one completion. Final-hop client tool calls must reach the client
+	// as an assistant message with tool_calls + finish_reason "tool_calls"
+	// (STEP-12 non-streamed fidelity, VERIFY V7).
 	msg := openai.ChatMessage{Role: "assistant", Content: content}
 	finish := "stop"
 	if len(res.ClientToolCalls) > 0 {

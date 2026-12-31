@@ -38,6 +38,26 @@ func OpenAIHandler(base Profile) http.HandlerFunc {
 		_ = json.Unmarshal(body, &probe)
 		inputTokens := mockInputTokens(body)
 
+		// Multi-turn scripted mode (STEP-15): replay the task's step for this turn.
+		// Takes priority over the single-ToolCall path when a script matches.
+		if step, ok := nextScriptStep(body, prof.ScriptDir); ok {
+			if step.Tool != "" {
+				tc := ScriptedToolCall{Name: step.Tool, Arguments: step.Arguments}
+				if probe.Stream {
+					streamOpenAIToolCall(r.Context(), w, prof, tc, inputTokens)
+				} else {
+					writeOpenAIToolCall(w, tc, inputTokens)
+				}
+				return
+			}
+			if probe.Stream {
+				streamOpenAIText(r.Context(), w, prof, step.Text, inputTokens)
+			} else {
+				writeOpenAIText(w, step.Text, inputTokens)
+			}
+			return
+		}
+
 		// Emit the scripted tool call only until the gateway feeds back a result
 		// for THIS call (matched by tool_call_id), so the deref loop terminates
 		// after one hop. Other tool results in the history (e.g. an offloaded one)
@@ -124,6 +144,50 @@ func writeOpenAIToolCall(w http.ResponseWriter, tc ScriptedToolCall, inputTokens
 				Function: openai.ToolCallFunction{Name: tc.Name, Arguments: tc.Arguments}}},
 		}}},
 		Usage: openai.Usage{PromptTokens: inputTokens, CompletionTokens: 1, TotalTokens: inputTokens + 1},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// streamOpenAIText streams a fixed text answer (scripted final turn, STEP-15):
+// one content delta, a stop chunk, a usage chunk, then [DONE]. Output tokens are
+// estimated chars/4 (the mock's token convention) so a scripted answer still
+// reports a plausible, deterministic count.
+func streamOpenAIText(ctx context.Context, w http.ResponseWriter, prof Profile, text string, inputTokens int) {
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flush(flusher)
+	if !sleepCtx(ctx, msDur(prof.TTFTms)) {
+		return
+	}
+	writeSSEData(w, flusher, openai.Chunk{
+		ID: mockID, Object: "chat.completion.chunk", Model: mockModel,
+		Choices: []openai.ChunkChoice{{Index: 0, Delta: openai.Delta{Role: "assistant", Content: text}}},
+	})
+	out := textTokens(text)
+	stop := "stop"
+	writeSSEData(w, flusher, openai.Chunk{
+		ID: mockID, Object: "chat.completion.chunk", Model: mockModel,
+		Choices: []openai.ChunkChoice{{Index: 0, FinishReason: &stop}},
+	})
+	writeSSEData(w, flusher, openai.Chunk{
+		ID: mockID, Object: "chat.completion.chunk", Model: mockModel,
+		Choices: []openai.ChunkChoice{},
+		Usage:   &openai.Usage{PromptTokens: inputTokens, CompletionTokens: out, TotalTokens: inputTokens + out},
+	})
+	io.WriteString(w, "data: [DONE]\n\n")
+	flush(flusher)
+}
+
+// writeOpenAIText is the non-streamed fixed-text answer.
+func writeOpenAIText(w http.ResponseWriter, text string, inputTokens int) {
+	out := textTokens(text)
+	resp := openai.CompletionResponse{
+		ID: mockID, Object: "chat.completion", Model: mockModel,
+		Choices: []openai.RespChoice{{Index: 0, Message: openai.ChatMessage{Role: "assistant", Content: text}, FinishReason: "stop"}},
+		Usage:   openai.Usage{PromptTokens: inputTokens, CompletionTokens: out, TotalTokens: inputTokens + out},
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)

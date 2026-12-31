@@ -1,0 +1,19 @@
+{
+  "id": "check_commit",
+  "synthetic": true,
+  "intent": "Find the most recent commit and the PR it closed.",
+  "user": "What was the latest commit and which PR did it close?",
+  "role": "developer",
+  "max_turns": 4,
+  "expected_tool_calls": ["git__git_log"],
+  "final_state": [
+    {"kind": "tool_called", "name": "git__git_log"},
+    {"kind": "answer_contains", "text": "#421"}
+  ],
+  "mock_script": {
+    "steps": [
+      {"tool": "git__git_log", "arguments": "{\"max_count\":\"3\"}"},
+      {"text": "Latest commit a1b2c3d by dev-sam tightened the auth token TTL, closing PR #421."}
+    ]
+  }
+}

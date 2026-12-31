@@ -64,6 +64,26 @@ func AnthropicHandler(base Profile) http.HandlerFunc {
 		_ = json.Unmarshal(body, &probe)
 		inputTokens := mockInputTokens(body)
 
+		// Multi-turn scripted mode (STEP-15), same contract as the OpenAI mock: so
+		// a failover target (mock-anthropic) can continue a task's script.
+		if step, ok := nextScriptStep(body, prof.ScriptDir); ok {
+			if step.Tool != "" {
+				tc := ScriptedToolCall{Name: step.Tool, Arguments: step.Arguments}
+				if probe.Stream {
+					streamAnthropicToolUse(r.Context(), w, prof, tc, inputTokens)
+				} else {
+					writeAnthropicToolUse(w, tc, inputTokens)
+				}
+				return
+			}
+			if probe.Stream {
+				streamAnthropicText(r.Context(), w, prof, step.Text, inputTokens)
+			} else {
+				writeAnthropicText(w, step.Text, inputTokens)
+			}
+			return
+		}
+
 		// Emit the scripted tool call until a tool_result for it comes back, so
 		// the gateway's deref loop terminates after one hop (same contract as the
 		// OpenAI mock).
@@ -166,6 +186,54 @@ func writeAnthropicToolUse(w http.ResponseWriter, tc ScriptedToolCall, inputToke
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// streamAnthropicText streams a fixed text answer (scripted final turn, STEP-15):
+// one text block with the whole answer, then the usual stop/delta/stop events.
+func streamAnthropicText(ctx context.Context, w http.ResponseWriter, prof Profile, text string, inputTokens int) {
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flush(flusher)
+	writeSSEEvent(w, flusher, "message_start", map[string]any{
+		"type": "message_start",
+		"message": anthMessage{
+			ID: "msg_mock", Type: "message", Role: "assistant",
+			Content: []anthTextBlock{}, Model: mockModel,
+			Usage: anthUsage{InputTokens: inputTokens, OutputTokens: 0},
+		},
+	})
+	writeSSEEvent(w, flusher, "content_block_start", map[string]any{
+		"type": "content_block_start", "index": 0,
+		"content_block": anthTextBlock{Type: "text", Text: ""},
+	})
+	if !sleepCtx(ctx, msDur(prof.TTFTms)) {
+		return
+	}
+	writeSSEEvent(w, flusher, "content_block_delta", map[string]any{
+		"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "text_delta", "text": text},
+	})
+	writeSSEEvent(w, flusher, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	writeSSEEvent(w, flusher, "message_delta", map[string]any{
+		"type":  "message_delta",
+		"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil},
+		"usage": anthUsage{OutputTokens: textTokens(text)},
+	})
+	writeSSEEvent(w, flusher, "message_stop", map[string]any{"type": "message_stop"})
+}
+
+// writeAnthropicText is the non-streamed fixed-text answer.
+func writeAnthropicText(w http.ResponseWriter, text string, inputTokens int) {
+	stop := "end_turn"
+	msg := anthMessage{
+		ID: "msg_mock", Type: "message", Role: "assistant",
+		Content: []anthTextBlock{{Type: "text", Text: text}}, Model: mockModel,
+		StopReason: &stop, Usage: anthUsage{InputTokens: inputTokens, OutputTokens: textTokens(text)},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(msg)
 }
 
 func streamAnthropic(ctx context.Context, w http.ResponseWriter, prof Profile, rng *rand.Rand, inputTokens int) {

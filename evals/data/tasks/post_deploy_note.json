@@ -1,0 +1,21 @@
+{
+  "id": "post_deploy_note",
+  "synthetic": true,
+  "intent": "Read the deploy manifest and post a deploy note to Slack.",
+  "user": "Check the current deploy manifest and post a short note to #deploys about what is rolling out.",
+  "role": "sre",
+  "max_turns": 5,
+  "expected_tool_calls": ["filesystem__read_file", "slack__slack_post_message"],
+  "final_state": [
+    {"kind": "tool_called", "name": "filesystem__read_file"},
+    {"kind": "message_posted", "channel": "#deploys", "text_contains": "canary"},
+    {"kind": "answer_contains", "text": "posted"}
+  ],
+  "mock_script": {
+    "steps": [
+      {"tool": "filesystem__read_file", "arguments": "{\"path\":\"deploy/manifest.yaml\"}"},
+      {"tool": "slack__slack_post_message", "arguments": "{\"channel\":\"#deploys\",\"text\":\"Rolling out api 2026.12.31-1 as a canary to 4 replicas.\"}"},
+      {"text": "Posted the deploy note to #deploys: api 2026.12.31-1 canary rollout."}
+    ]
+  }
+}

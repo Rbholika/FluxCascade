@@ -1,0 +1,8 @@
+[
+  {"number": 418, "title": "Add retry budget to billing client", "author": "dev-amy", "state": "merged",
+   "files": ["billing/client.py", "billing/retry.py"], "merged_at": "2026-12-30T22:10:00Z"},
+  {"number": 421, "title": "Tighten auth token TTL", "author": "dev-sam", "state": "merged",
+   "files": ["auth/token.go", "auth/config.go"], "merged_at": "2026-12-31T09:40:00Z"},
+  {"number": 423, "title": "Refactor api 5xx handling", "author": "dev-lee", "state": "open",
+   "files": ["api/handler.go", "api/errors.go"], "merged_at": null}
+]

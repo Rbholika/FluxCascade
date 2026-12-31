@@ -1,0 +1,118 @@
+"""Reference-agent tests (STEP-15).
+
+Offline unit tests cover the deterministic pieces: the mock-tool registry, the
+world mutations, and the scorers. The end-to-end test needs the live stack
+(gateway + mock + retrieval), so it is skipped when the gateway is unreachable —
+the same guard retrieval-py uses for its DB tests — and runs under `make test`
+whenever the stack is up.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from fluxbench.agent.client import GatewayClient
+from fluxbench.agent.loop import ROLE_KEYS, _check, _prf, load_task, run_task
+from fluxbench.tools import REGISTRY, World, call_tool, tool_schemas
+
+TASKS_DIR = Path(__file__).resolve().parents[1] / "data" / "tasks"
+GATEWAY = "http://127.0.0.1:8080"
+
+
+# ---- registry: determinism, mutation, size ---------------------------------
+
+def test_registry_deterministic_large_output():
+    w1, w2 = World(), World()
+    a = call_tool(w1, "grafana__query_loki_logs", {"query": "service=api", "limit": 200})
+    b = call_tool(w2, "grafana__query_loki_logs", {"query": "service=api", "limit": 200})
+    assert a == b, "same args must produce identical output (replayable)"
+    assert len(json.dumps(a)) > 10_000, "log output should be large enough to exercise offloading"
+
+
+def test_registry_write_tools_mutate_world():
+    w = World()
+    call_tool(w, "grafana__create_incident", {"title": "api 5xx spike", "severity": "sev2"})
+    call_tool(w, "slack__slack_post_message", {"channel": "#deploys", "text": "canary live"})
+    assert any("5xx" in i["title"] for i in w.incidents)
+    assert w.messages[0]["channel"] == "#deploys"
+    assert w.tool_names_called() == ["grafana__create_incident", "slack__slack_post_message"]
+
+
+def test_unknown_tool_is_recorded_not_raised():
+    w = World()
+    out = call_tool(w, "does__not_exist", {})
+    assert "error" in out
+    assert w.tool_names_called() == ["does__not_exist"]
+
+
+def test_tool_schemas_are_valid_function_tools():
+    for s in tool_schemas():
+        assert s["type"] == "function"
+        assert s["function"]["name"] in REGISTRY
+        assert s["function"]["parameters"]["type"] == "object"
+
+
+# ---- scorers ---------------------------------------------------------------
+
+def test_prf_perfect_and_partial():
+    assert _prf({"a", "b"}, {"a", "b"}, equiv=False) == (1.0, 1.0, 1.0)
+    p, r, f1 = _prf({"a", "b"}, {"a"}, equiv=False)
+    assert r == 0.5 and p == 1.0 and abs(f1 - 2 / 3) < 1e-9
+
+
+def test_prf_equivalence_aware_github_twins():
+    # The two GitHub servers' same-named tools share an equivalence group (§7.1),
+    # so an equiv-aware match treats one as the other; strict does not.
+    exp = {"github-official__list_pull_requests"}
+    act = {"github-archived__list_pull_requests"}
+    assert _prf(exp, act, equiv=False)[2] == 0.0
+    assert _prf(exp, act, equiv=True)[2] == 1.0
+
+
+def test_check_assertions():
+    w = World()
+    call_tool(w, "grafana__create_incident", {"title": "api 5xx spike"})
+    assert _check({"kind": "tool_called", "name": "grafana__create_incident"}, w, "")
+    assert _check({"kind": "incident_created", "title_contains": "5xx"}, w, "")
+    assert _check({"kind": "answer_contains", "text": "root cause"}, w, "The root cause was X")
+    assert not _check({"kind": "answer_contains", "text": "missing"}, w, "nope")
+
+
+# ---- task files are well-formed -------------------------------------------
+
+@pytest.mark.parametrize("path", sorted(TASKS_DIR.glob("*.json")), ids=lambda p: p.stem)
+def test_task_files_wellformed(path):
+    t = load_task(path)
+    assert t.synthetic is True
+    assert t.role in ROLE_KEYS
+    # Scripted tool calls must reference real registry tools; the final step is text.
+    steps = t.raw["mock_script"]["steps"]
+    assert steps and "text" in steps[-1]
+    for s in steps[:-1]:
+        assert s["tool"] in REGISTRY, f"{path.stem}: unknown scripted tool {s.get('tool')}"
+        json.loads(s["arguments"])  # arguments must be a valid JSON string
+    for name in t.expected_tool_calls:
+        assert name in REGISTRY
+
+
+# ---- end to end (needs the live stack) -------------------------------------
+
+def _gateway_up() -> bool:
+    try:
+        return httpx.get(f"{GATEWAY}/healthz", timeout=1.0).status_code == 200
+    except (httpx.HTTPError, OSError):
+        return False
+
+
+@pytest.mark.skipif(not _gateway_up(),
+                    reason="gateway not reachable (make up, seed, run-ret, run-mock, run-gw)")
+@pytest.mark.parametrize("path", sorted(TASKS_DIR.glob("*.json")), ids=lambda p: p.stem)
+def test_task_end_to_end_mock(path):
+    task = load_task(path)
+    key = ROLE_KEYS[task.role]
+    with GatewayClient(GATEWAY, key) as client:
+        run = run_task(client, task, strategy="per_task", upstream="mock")
+    assert run.success, f"{task.id} failed: {run.assertion_failures or run.errors}"
+    assert run.f1 == 1.0, f"{task.id} scripted calls should match expected exactly"

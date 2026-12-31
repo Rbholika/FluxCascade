@@ -1,0 +1,23 @@
+{
+  "id": "offload_logs",
+  "synthetic": true,
+  "intent": "Investigate a latency regression using logs and metrics, then open an incident.",
+  "user": "Latency looks bad on api. Pull the logs and the p95 metric, then open an incident.",
+  "role": "sre",
+  "max_turns": 7,
+  "expected_tool_calls": ["grafana__query_loki_logs", "grafana__query_prometheus", "grafana__create_incident"],
+  "final_state": [
+    {"kind": "tool_called", "name": "grafana__query_loki_logs"},
+    {"kind": "tool_called", "name": "grafana__query_prometheus"},
+    {"kind": "incident_created", "title_contains": "latency"},
+    {"kind": "answer_contains", "text": "p95"}
+  ],
+  "mock_script": {
+    "steps": [
+      {"tool": "grafana__query_loki_logs", "arguments": "{\"query\":\"service=api\",\"limit\":\"250\"}"},
+      {"tool": "grafana__query_prometheus", "arguments": "{\"expr\":\"latency_p95_ms\"}"},
+      {"tool": "grafana__create_incident", "arguments": "{\"title\":\"api latency regression\",\"severity\":\"sev2\",\"body\":\"p95 jumped from 190ms to 610ms\"}"},
+      {"text": "The api p95 latency jumped from ~190ms to ~610ms around 10:10; opened a latency incident."}
+    ]
+  }
+}

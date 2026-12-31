@@ -26,6 +26,7 @@ const (
 	HdrToolsSent      = "X-Flux-Tools-Sent"
 	HdrPrefixHash     = "X-Flux-Prefix-Hash"     // first 12 hex of the stable prefix hash
 	HdrOffloadedBytes = "X-Flux-Offloaded-Bytes" // total tool-output bytes replaced by refs
+	HdrDerefHops      = "X-Flux-Deref-Hops"      // gateway deref/search loop hops (non-stream; stream reports it as an SSE comment)
 	HdrTraceID        = "X-Flux-Trace-Id"
 )
 
