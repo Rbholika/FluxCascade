@@ -123,6 +123,14 @@ def est_task_turn_tokens(task: Task, strategy: str, k: int = DEFAULT_K, *,
     return max_turn, total
 
 
+def est_turn1_tokens(task: Task, strategy: str, k: int = DEFAULT_K) -> int:
+    """Prompt tokens for a SINGLE first turn (system + user + tool schemas), no
+    history. This is the whole prompt a failover_tax call sends: that scenario
+    issues one chat per call, never the multi-turn agent loop, so the grown
+    worst-turn figure (est_task_turn_tokens) would over-count it (fix #5)."""
+    return _tok(SYSTEM_PROMPT) + _tok(task.user) + est_prompt_tokens(strategy, k)
+
+
 def feasibility_task(task: Task, strategy: str, provider: str, model: str,
                      k: int = DEFAULT_K, *, offload_on: bool = True,
                      threshold: int = DEFAULT_OFFLOAD_THRESHOLD,
@@ -208,11 +216,13 @@ def plan_requests(scn: Scenario) -> dict:
     model so we can check TPD and compute the effective req/min after TPM (which,
     for a small TPM like Groq's 8000, is the real throttle, not RPM)."""
     tasks = [load_task(p) for p in task_paths(scn)]
-    conds = scn.conditions or [None]
     provider, model = scn.provider, scn.model
     lim = model_limits(provider, model) if provider else {}
     rpm = lim.get("rpm")
     tpm = lim.get("tpm")
+    if scn.kind == "failover_tax" and provider:
+        return _plan_failover_tax(scn, tasks, provider, model, lim, rpm, tpm)
+    conds = scn.conditions or [None]
     backup_lim = model_limits(scn.backup, _backup_model_id(scn.backup)) if scn.backup else None
     # The provider that GENERATES decides max_tokens: a forced-failover scenario
     # (failover_tax) is served by the backup (Ollama), everything else by the primary.
@@ -269,6 +279,58 @@ def plan_requests(scn: Scenario) -> dict:
             "pct_tpd": (total_tokens / tpd * 100) if tpd else None,
             "wall_clock_min": round(wall_min, 1) if wall_min else None,
             "conditions": cond_rows}
+
+
+def _plan_failover_tax(scn: Scenario, tasks: list[Task], provider: str, model: str,
+                       lim: dict, rpm, tpm) -> dict:
+    """Request plan for a failover_tax scenario, where the primary is CHAOS-forced to
+    429 on the measured turns. The chaos decorator rejects at the gateway BEFORE the
+    upstream call, so those 429'd turns (2 per task: cold+warm) and the one warm-up
+    turn NEVER reach the primary's real API — only the per-task baseline does. So the
+    primary's RPD/TPD/RPM budget counts baselines only; the forced-failover turns are
+    served by the unlimited local backup and are reported separately (fix #5)."""
+    strat = scn.strategy
+    primary_mt = provider_max_tokens(provider)          # baseline is served by the primary
+    backup_mt = provider_max_tokens(scn.backup) if scn.backup else DEFAULT_MAX_TOKENS
+    backup_lim = model_limits(scn.backup, _backup_model_id(scn.backup)) if scn.backup else None
+    feasible = 0
+    base_tokens = 0
+    max_req_tok = 0
+    infeasible: list[tuple[str, str]] = []
+    for t in tasks:
+        turn1 = est_turn1_tokens(t, strat)
+        if tpm and turn1 + primary_mt > tpm:
+            infeasible.append((t.id, (f"infeasible: baseline turn {turn1}+{primary_mt} tok "
+                                      f"> {provider} TPM {tpm}"))); continue
+        if backup_lim is not None:
+            ctx = backup_lim.get("context")
+            if ctx and turn1 + backup_mt > ctx:
+                infeasible.append((t.id, (f"infeasible: failover turn {turn1}+{backup_mt} tok "
+                                          f"> {scn.backup} context {ctx}"))); continue
+        feasible += 1
+        base_tokens += (turn1 + primary_mt) * scn.repeats
+        max_req_tok = max(max_req_tok, turn1 + primary_mt)
+    reqs = feasible * scn.repeats                         # baselines reaching the primary
+    backup_reqs = (1 + 2 * feasible) * scn.repeats        # warm-up + cold + warm, on the backup
+    eff_rpm = rpm
+    if tpm and max_req_tok:
+        eff_rpm = min(rpm or 1e9, tpm / max_req_tok)
+    wall = round(reqs / eff_rpm, 1) if eff_rpm else None
+    rpd, tpd, cap = lim.get("rpd"), lim.get("tpd"), lim.get("rpd_account_cap")
+    note = (f"failover_tax: chaos forces the {2 * feasible} measured turns (+1 warm-up) to 429 at "
+            f"the gateway, so they never reach {provider}; the {backup_reqs} forced-failover "
+            f"turns are served by {scn.backup or 'backup'} (no rate limit). Only the {reqs} "
+            f"per-task baseline turns consume {provider} budget.")
+    cond_rows = [{"name": "baseline", "strategy": strat, "requests": reqs, "tokens": base_tokens,
+                  "offload_on": True, "max_req_tokens": max_req_tok,
+                  "eff_rpm": round(eff_rpm, 2) if eff_rpm else None, "infeasible": infeasible}]
+    return {"scenario": scn.name, "provider": provider, "model": model, "serving": provider,
+            "requests": reqs, "tokens": base_tokens,
+            "rpd": rpd, "tpd": tpd, "rpd_account_cap": cap, "rpm": rpm, "tpm": tpm,
+            "pct_rpd": (reqs / rpd * 100) if rpd else None,
+            "pct_tpd": (base_tokens / tpd * 100) if tpd else None,
+            "wall_clock_min": wall, "conditions": cond_rows,
+            "backup_requests": backup_reqs, "note": note}
 
 
 def _backup_model_id(backup: str) -> str:
@@ -338,4 +400,8 @@ def dry_run_table(scn: Scenario) -> str:
               f"  TPD={plan['tpd']} -> {pct_tpd}",
               f"  RPM={plan['rpm']} TPM={plan['tpm']} -> effective ~{eff_lo} req/min after TPM pacing",
               f"  est wall-clock ~{plan['wall_clock_min']} min (RPM+TPM paced)"]
+    if plan.get("backup_requests") is not None:
+        lines.append(f"  backup requests (no rate limit)={plan['backup_requests']}")
+    if plan.get("note"):
+        lines += ["", f"  note: {plan['note']}"]
     return "\n".join(lines)

@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 from fluxbench import (
+    ollama_log,
     stats,  # evals/ (this file's dir) is on sys.path when run as a script
 )
 
@@ -59,6 +60,23 @@ def latest_per_scenario(results_dir: Path = RESULTS_DIR) -> dict[str, Path]:
             pub[scenario] = (key, path)
     scratch.update({s: v[1] for s, v in pub.items()})
     return scratch
+
+
+def _attach_ollama_prompt_eval(files: dict[str, Path], rows_by: dict[str, list[dict]]) -> None:
+    """For real-failover-tax, pair the rows with the sibling Ollama server log and
+    stamp each row with `_prompt_eval_ms` (the server-measured prompt-eval time). This
+    is the clean cache signal: cold−warm prompt-eval ms is the Ollama prompt-cache
+    component, unconfounded by output length (which temp-0.8 generation varies). The
+    pairing asserts the cold/warm cache state and raises if the log doesn't line up,
+    so a mismatched log can never be reported as valid M7 (fix #1, #2)."""
+    for scn, path in files.items():
+        if scn != "real-failover-tax":
+            continue
+        log = path.parent / (path.stem + ".ollama.log")
+        if not log.exists():
+            continue
+        for row, req in ollama_log.pair_with_rows(ollama_log.parse_file(log), rows_by[scn]):
+            row["_prompt_eval_ms"] = req.prompt_eval_ms
 
 
 def _upstream_label(rows: list[dict]) -> str:
@@ -226,24 +244,35 @@ def table_d(files, rows_by) -> str:
         unloaded = sum(1 for r in ft if r["failover"].get("model_loaded") is False)
         ft = [r for r in ft if r["failover"].get("model_loaded") is not False]
         note = f" (excluded {unloaded} rows: model_loaded=false)" if unloaded else ""
-        out += ["", f"**{scn}** — failover tax vs baseline (same nonce prefix), per cache state{note}:", "",
-                "| tax | backup cache | Δ tokens (mean) | Δ ms (mean) | Δ usd | N tasks | upstream |",
+        out += ["", (f"**{scn}** — provider tax vs baseline (same nonce prefix), per cache state{note}. "
+                     "Δ ms is TOTAL request latency (Groq baseline → Ollama failover), which at temp 0.8 "
+                     "is confounded by output length; the cache component below uses prompt-eval ms only:"), "",
+                "| tax | backup cache | Δ tokens (mean) | Δ ms total-latency (mean) | Δ usd | N tasks | upstream |",
                 "|---|---|---|---|---|---|---|"]
         by_cache: dict[str, list[dict]] = collections.defaultdict(list)
         for r in ft:
             by_cache[r["failover"].get("backup_cache", "?")].append(r)
         tax_tok = {}
         tax_ms = {}
+        peval = {}  # mean server prompt-eval ms per cache state (from the log), if attached
         for cache, rs in by_cache.items():
             tax_tok[cache] = stats.mean([x["failover"]["tax"]["tokens"] for x in rs])
             tax_ms[cache] = stats.mean([x["failover"]["tax"]["ms"] for x in rs])
+            pe = [x["_prompt_eval_ms"] for x in rs if x.get("_prompt_eval_ms") is not None]
+            if pe:
+                peval[cache] = stats.mean(pe)
             out.append(f"| M7 | {cache} | {tax_tok[cache]:.0f} | {tax_ms[cache]:.1f} | TBD | "
                        f"{len(rs)} | {_upstream_label(rs)} |")
-        # cold-warm = the Ollama prompt-cache component, separate from provider speed (fix #2d)
-        if "cold" in tax_ms and "warm" in tax_ms:
-            out.append(f"| M7 cache (cold−warm) | Ollama only | {tax_tok['cold']-tax_tok['warm']:.0f} | "
-                       f"{tax_ms['cold']-tax_ms['warm']:.1f} | – | "
-                       f"{min(len(by_cache['cold']), len(by_cache['warm']))} | ollama |")
+        # Cache component = cold−warm PROMPT-EVAL ms (the KV-prefix rebuild cost on the
+        # backup), isolated from generation time (fix #2). Falls back to the total-latency
+        # delta only when no server log is paired (e.g. the mock scenario, where cold==warm).
+        n_pair = min(len(by_cache.get("cold", [])), len(by_cache.get("warm", [])))
+        if "cold" in peval and "warm" in peval:
+            out.append(f"| M7 cache (cold−warm prompt-eval, from log) | Ollama only | – | "
+                       f"{peval['cold']-peval['warm']:.1f} | – | {n_pair} | ollama |")
+        elif "cold" in tax_ms and "warm" in tax_ms:
+            out.append(f"| M7 cache (cold−warm total-latency) | Ollama only | {tax_tok['cold']-tax_tok['warm']:.0f} | "
+                       f"{tax_ms['cold']-tax_ms['warm']:.1f} | – | {n_pair} | ollama |")
         wm = [r["failover"].get("warmup_ms") for r in ft if r["failover"].get("warmup_ms") is not None]
         if wm:
             out.append(f"\n_Model warm-up excluded from the pairs: warmup_ms={wm[0]:.1f} "
@@ -265,6 +294,7 @@ def build(paths: list[str] | None, markdown: bool = True) -> str:
     else:
         files = latest_per_scenario()
     rows_by = {scn: _load(path) for scn, path in files.items()}
+    _attach_ollama_prompt_eval(files, rows_by)
     tables = [t(files, rows_by) for t in (table_a, table_b, table_c, table_d, table_e)]
     body = "\n\n".join(tables)
     return body + "\n\n" + _footnote(files, rows_by)

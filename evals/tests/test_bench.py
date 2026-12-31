@@ -102,6 +102,20 @@ def test_plan_reports_tpd_and_effective_rpm():
     assert eff and min(eff) < plan["rpm"]
 
 
+def test_failover_tax_plan_counts_baselines_only():
+    # The chaos 429 is injected at the gateway, so the forced-failover turns never
+    # reach Groq; only the per-task baseline does. The plan must count baselines
+    # against Groq's budget and report the backup turns separately (fix #5).
+    plan = budget.plan_requests(scenarios.load("real-failover-tax"))
+    n_tasks = len(scenarios.task_paths(scenarios.load("real-failover-tax")))
+    assert plan["requests"] == n_tasks                      # baselines only on Groq
+    assert plan["backup_requests"] == 1 + 2 * n_tasks       # warm-up + cold + warm
+    assert plan["serving"] == "groq"                        # baseline is served by Groq
+    # Groq budget uses the primary's max_tokens (1024), not the backup's (512).
+    assert plan["tokens"] >= n_tasks * budget.provider_max_tokens("groq")
+    assert plan["pct_rpd"] < 100  # well under RPD now, not the old over-count
+
+
 def scenarios_task(name: str):
     from fluxbench.agent.loop import load_task
     return load_task(Path(__file__).resolve().parents[1] / "data" / "tasks" / f"{name}.json")
