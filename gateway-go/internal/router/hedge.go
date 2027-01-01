@@ -531,18 +531,21 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 		fired         bool
 		decided       bool // hedge decision finalized: timer armed, or hedging ruled out
 		suppress      string
-		eligible      bool // decision was "on": a timer was armed for this route
-		budgetCharged bool // this route has recorded its budget outcome
+		budgetCharged bool // this route has recorded its one budget outcome
 	)
 	defer func() {
 		if timer != nil {
 			timer.Stop()
 		}
-		// If the route was hedge-eligible but the timer never fired (the primary
-		// won or failed over first), it still counts against the budget DENOMINATOR
-		// as a non-hedge — otherwise only timer-reaching routes record, the window
-		// fills with hedges, and the budget wedges shut after `limit` fires.
-		if eligible && !budgetCharged && h.budget != nil {
+		// Every route that enters routeHedged records EXACTLY ONE budget outcome, so
+		// the denominator is D28's "fraction of routes", not "fraction of routes that
+		// reached the timer". If nothing was charged yet — the primary won, failed
+		// over, was suppressed, errored or the client aborted BEFORE the async warmth
+		// decision was even consumed — charge a non-hedge here. (E36: gating this on
+		// `eligible` reintroduced E33 — on a slow scheduler a fast primary returns
+		// before the decision goroutine's send is consumed, so `eligible` stays false,
+		// nothing records, the window fills only with hedged routes, and it wedges.)
+		if !budgetCharged && h.budget != nil {
 			h.budget.record(false)
 		}
 	}()
@@ -558,7 +561,6 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 			decisionCh = nil // consume once
 			delay, warm = d.delay, d.warm
 			if d.on {
-				eligible = true
 				// Fire at t0+delay; the warmth read already spent some of that, so
 				// arm for the remaining time (clamped to 0).
 				remaining := delay - time.Since(t0)
@@ -569,7 +571,8 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 				timerC = timer.C
 			} else {
 				if h.budget != nil {
-					h.budget.record(false) // eligible route that did not hedge
+					h.budget.record(false) // decision was "off": a non-hedge route
+					budgetCharged = true
 				}
 				decided = true
 				emitHedgeSpan(ctx, false, "", delay, warm)
@@ -629,6 +632,20 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 				continue
 			}
 			// Winner: first content-bearing event (point of no return, D11).
+			// If the async warmth decision has already landed but we raced past it
+			// (the primary won at about the same time), pick up the true warmth
+			// NON-BLOCKINGLY so the estimator and reapLosers record under the right
+			// (provider, warm) key. Never block on it — E32 keeps warmth off the
+			// critical path — so if it has not resolved we keep warm=false (the
+			// sample is then attributed to the cold key, a bounded approximation).
+			if decisionCh != nil {
+				select {
+				case d := <-decisionCh:
+					decisionCh = nil
+					warm = d.warm
+				default:
+				}
+			}
 			res.cand.Breaker.Success()
 			attempts = append(attempts, res.cand.name+":ok")
 			spanOutcome(ctx, res.cand.name, "ok")

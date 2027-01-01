@@ -650,9 +650,13 @@ func TestHedgeBudgetDoesNotWedge(t *testing.T) {
 	backup := &delayProvider{name: "backup", evs: []canonical.Event{text("b")}}
 	r := NewWithOptions(Options{Hedge: hedgeOpts(HedgeOptions{
 		StaticDelay:  8 * time.Millisecond,
-		Budget:       0.1, // window 20 => limit 2
+		MinSamples:   1 << 30, // never reached ⇒ delay is always the static 8ms, isolating the BUDGET from estimator drift
+		Budget:       0.1,     // window 20 => limit 2
 		BudgetWindow: 20,
-		Oracle:       fakeOracle{warm: false},
+		// Slow oracle (5ms) so the fast primary (1ms) DETERMINISTICALLY wins before
+		// the async warmth decision resolves — the E36 path — instead of relying on
+		// goroutine scheduling (which made this flaky under CI -race).
+		Oracle: slowOracle{delay: 5 * time.Millisecond},
 	})}, primary, backup)
 
 	ctx := WithHedgePlan(context.Background(), HedgePlan{PrefixHash: "cold"})
@@ -672,6 +676,48 @@ func TestHedgeBudgetDoesNotWedge(t *testing.T) {
 	// 120 = ~12), far above the wedge cap and not a runaway.
 	if fired < 6 {
 		t.Errorf("fired_total = %d over %d routes; budget wedged shut (limit was 2)", fired, routes)
+	}
+	if fired > 40 {
+		t.Errorf("fired_total = %d over %d routes; hedging ran away past the ~10%% budget", fired, routes)
+	}
+}
+
+// E36 regression (deterministic): with a slow warmth oracle, a fast primary ALWAYS
+// wins before the async hedge decision is consumed, so those routes return without
+// ever touching the decision/timer. Each such route must still charge the budget
+// DENOMINATOR as a non-hedge; if it doesn't, the rolling window fills only with the
+// slow routes that hedge and wedges shut after `limit`. No goroutine-ordering luck:
+// the 40ms oracle guarantees the 1ms primary wins first on every fast route.
+func TestHedgeBudgetChargesWhenPrimaryWinsBeforeDecision(t *testing.T) {
+	primary := &tailEveryProvider{name: "primary", base: 1 * time.Millisecond, tail: 60 * time.Millisecond, everyN: 3, evs: []canonical.Event{text("p")}}
+	backup := &delayProvider{name: "backup", evs: []canonical.Event{text("b")}}
+	r := NewWithOptions(Options{Hedge: hedgeOpts(HedgeOptions{
+		StaticDelay:  8 * time.Millisecond,
+		MinSamples:   1 << 30, // static delay always ⇒ this tests the budget denominator, not estimator drift
+		Budget:       0.1,     // window 20 => limit 2
+		BudgetWindow: 20,
+		// Decision lands at 40ms: well after the 1ms fast primary wins (the E36 path),
+		// but before the 61ms slow primary, so slow routes still hedge.
+		Oracle: slowOracle{delay: 40 * time.Millisecond},
+	})}, primary, backup)
+
+	ctx := WithHedgePlan(context.Background(), HedgePlan{PrefixHash: "cold"})
+	const routes = 120
+	for i := 0; i < routes; i++ {
+		es, _, err := r.Route(ctx, &canonical.Request{})
+		if err != nil {
+			t.Fatalf("route %d: %v", i, err)
+		}
+		drain(t, es)
+		es.Close()
+	}
+	waitLiveZero(t, r)
+
+	fired := atomic.LoadInt64(&r.hedge.firedTotal)
+	// ~⅓ of routes are slow and want to hedge, but budget caps at ~10% ⇒ ~15 fires.
+	// The wedge bug pinned this at 2 (the window limit). Healthy: clearly above.
+	if fired < 6 {
+		t.Errorf("fired_total = %d over %d routes; budget wedged (fast-win routes did not charge the denominator)", fired, routes)
 	}
 	if fired > 40 {
 		t.Errorf("fired_total = %d over %d routes; hedging ran away past the ~10%% budget", fired, routes)
