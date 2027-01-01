@@ -210,6 +210,36 @@ follow-up request and Gemini completion stayed 0. Fixed on the agent side:
   future run's pass/fail is re-scorable and a variance-vs-equivalence flip (see M6
   above) becomes distinguishable.
 
+## Third run (786ac4b, 2027-01-01) — signature chain end to end
+`select-full-vs-rag` re-run after the agent-side `extra_content` fix. Retrieval was an
+already-running process; `git diff 68f6705 786ac4b -- retrieval-py/ sql/` is empty, so
+retrieval-py is unchanged. From the file (`…_select-full-vs-rag_786ac4b.jsonl`):
+
+- **The chain works end to end.** Zero `thought_signature` 400s; every follow-up turn
+  succeeded and **Gemini completed tasks for the first time** (full_catalog 1/6,
+  per_task 3/6). The only `errors` value in 12 rows is one `503 … gemini:429`.
+- **First full-run M2.** F1 is now over the whole trajectory, not a turn-1 snapshot
+  (runs 1–2 died at turn 2) — the three runs are **not** one trend. full_catalog mean
+  F1 0.211 / exact 1/6 [0.03, 0.56]; per_task 0.633 / exact 3/6 [0.19, 0.81]. No ratio
+  (CIs overlap). M6 (completion) on Gemini: 1/6 and 3/6, same task sets by coincidence.
+- **Token reduction, both bases:** 17.7× per task (147,280 / 8,336), 14.3× per turn
+  (33,988 / 2,382).
+- **The 429 row, reported two ways (A).** `full_catalog/post_deploy_note` hit a 429
+  with no backup. Pre-registered: counted as a failure (the client saw a 503, so
+  `rate_limited=False`). Revised: excluded as `rate_limited`, reason "429 surfaced as
+  503 because the select scenario has no backup" → full_catalog 1/5 [0.04, 0.62].
+  **Fix committed:** the gateway now returns 429 + Retry-After (not 503) when every
+  attempt was a 429, so the client flags `rate_limited` and a future run self-excludes.
+- **Pacing check.** Gateway log records exactly one 429 (no Retry-After / pacer figure
+  — the pacer is client-side). The static pacer estimate ignores history; it
+  under-estimates per_task multi-turn (offload_logs 7,299 vs 1,416 est) but per_task is
+  tiny vs TPM, and it is **not** low for full_catalog (est 43,179 ≥ actual 33,988) — so
+  the 429 is burstiness/RPM, not a prompt under-estimate. Follow-up: history-aware est.
+- **World-state scoring caught a hallucination (D20).** `per_task/post_deploy_note`'s
+  answer claims a Slack post (`answer_contains` passed) but `message_posted` +
+  `tool_called` failed — no post happened in the world. Text grading would pass it;
+  side-effect grading failed it. The case for deterministic scoring over an LLM judge.
+
 ## Re-run plan (dry-run only)
 The scoring rules (a/b/c) and the 4xx-surfacing fix are already in the code, so a
 re-run needs no further changes — revised scoring and the real Gemini 400 will show

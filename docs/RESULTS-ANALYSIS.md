@@ -16,9 +16,25 @@ at the first run):
 - `2027-01-01_select-full-vs-rag_d5cf2cf.jsonl` — M2 selection.
 - `2027-01-01_real-free-tier_d5cf2cf.jsonl` — M6 completion.
 
-`analyze.py` shows the re-run (the latest published file per scenario); the first-run
-files stay published as the first run. Where a number moved between runs it is called
-out below; at N=6 both are directional.
+**Third run** (commit `786ac4b`, clean tree, 2027-01-01), after the agent-side
+`extra_content` fix (the reference agent now echoes Gemini's thought signature), so
+follow-up turns no longer die at turn 2:
+- `2027-01-01_select-full-vs-rag_786ac4b.jsonl` — M2 selection **and**, for the first
+  time, Gemini task completion (runs 1–2 never got past turn 2). `real-free-tier` /
+  `real-failover-tax` were not re-run (M6/Groq + M7 stay at their earlier runs).
+
+`analyze.py` shows the latest published file per scenario (now the third run for
+`select-full-vs-rag`); earlier files stay published as the first/second run. Where a
+number moved between runs it is called out below; at N=6 all are directional.
+
+> **M2 comparability (read before comparing runs).** Run 3 (`786ac4b`) is the **first
+> full-run M2**: F1 is computed over *all* tools the model called across *all* turns,
+> because the signature chain now lets a task run to completion. Runs 1–2 were
+> **turn-1 snapshots** — every Gemini follow-up 4xx'd at turn 2 (first a 503-masked
+> `gemini:rejected`, then the real `thought_signature` 400), so their F1 only ever saw
+> the first turn's calls. **Do not plot runs 1→2→3 as one trend**; the measurement
+> basis changed. The run-1/2 exact-match 1/6 and 2/6 happen to match run 3's 1/6 and
+> 3/6, but that is a coincidence of small N, not a stable quantity.
 
 ## 1. Tool selection: RAG beats the full catalog on a real model (M2)
 
@@ -56,6 +72,81 @@ so this is **directional only**, not a significant difference. Token reduction i
 mean(per_task input, 1,534, N=5 — the revised set, excluding the 0-token pipeline-
 error row that would deflate the mean). Including that row the per_task mean is
 1,278 and the ratio is 25×; 21× is the honest figure.
+
+### Third run (786ac4b) — first full-run M2, and Gemini completes tasks
+
+With the agent echoing the thought signature, **every follow-up turn succeeded — zero
+`thought_signature` 400s in the file** (the chain works end to end), and Gemini ran
+tasks to completion for the first time. F1 is now measured over the whole multi-turn
+trajectory, not a turn-1 snapshot (see the comparability note above).
+
+| condition | input tokens (mean) | input tokens (mean/turn) | F1 (mean) | exact-match | 95% Wilson | completion (M6) | 95% Wilson |
+|---|---|---|---|---|---|---|---|
+| full_catalog | 147,280 | 33,988 | 0.211 | 1/6 | [0.03, 0.56] | 1/6 | [0.03, 0.56] |
+| per_task (RAG, k≈9) | 8,336 | 2,382 | 0.633 | 3/6 | [0.19, 0.81] | 3/6 | [0.19, 0.81] |
+
+- **M2.** per_task again selects better (mean F1 0.211 vs 0.633; exact-match 1/6 vs
+  3/6). **No ratio claimed** — the Wilson intervals overlap ([0.03, 0.56] vs
+  [0.19, 0.81]); directional at N=6. The exact-match and completion task sets are
+  identical here (`summarize_incident` for full_catalog; `check_commit`,
+  `offload_logs`, `summarize_incident` for per_task) — a coincidence at N=6, not a law.
+- **M6 on Gemini, first time measurable.** Completion = 1/6 full_catalog, 3/6 per_task
+  — the same story M6 tells on Groq, now on a second real model.
+- **Token reduction, two bases (both from the file):**
+  - *per task:* mean input full 147,280 / per_task 8,336 = **17.7×**.
+  - *per turn:* mean input/turn full 33,988 / per_task 2,382 = **14.3×**.
+  The absolute inputs are far higher than runs 1–2 (which stopped at turn 1); with
+  multi-turn running, full_catalog resends the whole catalog every turn, so its cost
+  compounds with turn count — exactly the bloat the project targets.
+
+**The one error row — a 429, reported two ways.** `full_catalog / post_deploy_note`
+hit `503 all_providers_failed: gemini:429` on turn 2 (turn 1 had already spent 42,057
+input tokens). It is a rate limit, not a model miss and not a signature failure.
+- *Pre-registered* (the scoring in the file as published): **counted as a failure**
+  — `success=False`, F1=0.0 — because the row has `rate_limited=False` (the client
+  saw a 503, not a 429) and does not match the empty-body or cap-hit exclusion rules.
+  So the table above counts it: full_catalog completion is 1/6 with this row as a miss.
+- *Revised* (excluded as `rate_limited`, count=1, reason: **"429 surfaced as 503
+  because the select scenario has no backup"**): with it excluded, full_catalog M2 is
+  1/5 exact-match [0.04, 0.62] and completion 1/5 [0.04, 0.62]; per_task is unchanged.
+- *Code fix (committed this step).* The gateway now returns **429 + Retry-After** (not
+  503) when every attempt was a 429, so the client flags `rate_limited` and a future
+  run excludes such a row automatically — no manual revision needed next time.
+
+**Gateway-log + pacing check (did TPM pacing under-estimate full_catalog?).** The
+captured gateway log (`evals/results/logs/select-full-vs-rag_full_catalog.log`,
+gitignored) records **exactly one** `route failed … attempts:"gemini:429"
+rejected_status:0` (request `351f0eea…`) and nothing else failed; it does **not**
+record the upstream Retry-After or the client pacer's estimate (the pacer is
+client-side, and the pre-fix code logged neither). The pacer uses a **static**
+per-turn estimate — `est_prompt_tokens(strategy)+80`, the turn-1 catalog size, for
+*every* turn (runner.py) — so it ignores growing history. Comparing that estimate to
+the file's actual per-turn tokens:
+- **full_catalog: not under-estimated.** Static est **43,179/turn** ≥ actual mean
+  **33,988/turn**; the row that 429'd (`post_deploy_note`) ran at only **21,028/turn**.
+  The catalog schema dominates each full_catalog turn, so history growth barely moves
+  it and the static figure stays an over-estimate. The single 429 is therefore **not**
+  a prompt under-estimate — it is rolling-window/RPM burstiness (or Gemini's momentary
+  per-minute budget); one 429 in 26 full_catalog turns.
+- **per_task: under-estimated, but harmless.** Static est **1,416/turn**, yet three
+  per_task tasks exceeded it as history grew (`offload_logs` **7,299/turn**, ~5×;
+  `triage_5xx` 1,954; `post_deploy_note` 1,593) — the static catalog-only estimate
+  misses accumulated tool-result history. But per_task's absolute size is tiny
+  (≤7.3k/turn vs the 250,000 TPM), so the under-estimate never risks a 429.
+- *Follow-up (not done this step):* make the pacer estimate history-aware for
+  multi-turn (walk the grown prompt, as `est_task_turn_tokens` already does for
+  feasibility) — harmless today, but it would matter on a tighter-TPM provider.
+
+**World-state scoring caught a hallucinated action (supports D20).** `per_task /
+post_deploy_note`: the model's final answer says *"I have checked the deploy manifest
+and posted a status update to `#deploys`"*, and the `answer_contains` assertion
+**passed** on that text — but `message_posted` and `tool_called` **failed**, because no
+Slack post ever happened in the world (it called `gitforge__upload_files` /
+`sourcebin__provision_or_update_blob` / `slack__slack_post_message` with the wrong
+effect). Text-only grading would have scored this a success; **world-state grading
+caught the hallucinated action** and scored it a failure (F1 0.40, `success=False`).
+This is the concrete case for deterministic, side-effect-based scoring over an
+answer-text or LLM judge (D20).
 
 The revised exclusion: one `per_task` row (`post_deploy_note`) shows `in=0, out=0,
 turns=1` with the error `empty or malformed body (mid-stream cut?)`. That is a
