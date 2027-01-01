@@ -145,6 +145,26 @@ never a blanket 503. So once quotas reset, a re-run will show Gemini's actual 40
 text (e.g. the missing-`thought_signature` message) in the result rows instead of
 `gemini:rejected`.
 
+## Re-run plan (dry-run only)
+The scoring rules (a/b/c) and the 4xx-surfacing fix are already in the code, so a
+re-run needs no further changes — revised scoring and the real Gemini 400 will show
+up automatically. Dry-run at this sha (`python -m fluxbench.cli run <scn>`, no
+`--go`):
+
+- **select-full-vs-rag** (gemini `gemini-3.5-flash-lite`): planned **74 requests**,
+  ~1.06M est tokens, 14.8% of RPD (500), RPM 15 / TPM 250000 → ~5.6 req/min,
+  wall ~9.0 min. Both conditions feasible (worst turn full_catalog 44,418 tok,
+  per_task 2,655 tok). **Caveat: 74 > the default `FLUX_BENCH_MAX_REAL_REQUESTS=60`
+  cap, so the budget guard will abort** — export a higher cap (e.g. 80) before the
+  run, after confirming the RPD headroom above.
+- **real-free-tier** (groq `openai/gpt-oss-20b`, ollama backup): planned **37
+  requests**, 70,605 est tokens, 37.0% of RPD (100) and 35.3% of TPD (200000),
+  RPM 10 / TPM 8000 → ~3.0 req/min, wall ~12.3 min. Under the 60 cap.
+
+After quotas reset, run each with `--go`; the new rows will carry the revised
+scoring and (for select) Gemini's real upstream status/message instead of
+`gemini:rejected`.
+
 ## Limitations
 - **N = 6 tasks.** Every rate has a wide 95% Wilson interval; treat all of these as
   directional, not significant. Intervals for full_catalog vs per_task F1 overlap.
