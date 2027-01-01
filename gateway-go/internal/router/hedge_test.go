@@ -412,6 +412,28 @@ func TestHedgerGapRuleBimodalPicksFastEdge(t *testing.T) {
 	}
 }
 
+// D28.1 edge case: when the SLOW mode is the majority (>50%), the median lands
+// inside the slow mode, so the fast→slow boundary is BELOW the median and the
+// upper-half-only scan never sees it → no gap → percentile fallback. (Documented
+// in ADR D28.1.) The gap rule must not then pick a fast-mode edge it can't see.
+func TestHedgerGapRuleMajoritySlowFallsBack(t *testing.T) {
+	h := newHedger(HedgeOptions{Enabled: true, Budget: 0.5, MinSamples: 10, DelayRule: "gap", GapRatio: 3.0, GapMinSamples: 10})
+	for i := 0; i < 40; i++ { // fast mode: 8..12ms (minority)
+		h.record(hedgeKey("p", false), time.Duration(8+i%5)*time.Millisecond)
+	}
+	for i := 0; i < 60; i++ { // slow mode: 500..514ms (MAJORITY ⇒ median is slow)
+		h.record(hedgeKey("p", false), time.Duration(500+i%15)*time.Millisecond)
+	}
+	ring := h.est[hedgeKey("p", false)]
+	if _, ok := ring.gapEdge(3.0); ok {
+		t.Errorf("gapEdge found a gap with the median inside the slow mode; want fallback")
+	}
+	got, ok := h.delay(hedgeKey("p", false), false)
+	if !ok || got != ring.percentile(coldPercentile) {
+		t.Errorf("majority-slow delay = %v (ok=%v), want p95 fallback %v", got, ok, ring.percentile(coldPercentile))
+	}
+}
+
 func TestHedgerStaticFallback(t *testing.T) {
 	h := newHedger(HedgeOptions{Enabled: true, Budget: 0.5, MinSamples: 5, StaticDelay: 42 * time.Millisecond})
 	d, ok := h.delay(hedgeKey("p", false), false)

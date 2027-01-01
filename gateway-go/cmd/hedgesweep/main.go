@@ -39,6 +39,8 @@ type armResult struct {
 	Tail        float64            `json:"tail_frac"`
 	ColdFrac    float64            `json:"cold_frac"`
 	Budget      float64            `json:"budget"`
+	Seed        int64              `json:"seed,omitempty"` // chaos seed the gateway ran with (provenance; pooled in -pareto)
+	Rule        string             `json:"rule,omitempty"` // hedge delay rule label: "p95" | "gap"
 	N           int                `json:"n"`
 	RPS         int                `json:"rps"`
 	P50         float64            `json:"p50_ms"`
@@ -71,9 +73,19 @@ func main() {
 	metric := flag.String("metric", "p99", "verdict metric for -compare: p99 (run 1, bootstrap p99-drop) | exceedance (run 2, P(TTFT>exceed-ms) with Wilson CIs)")
 	exceedMs := flag.Float64("exceed-ms", 100, "exceedance threshold in ms for -metric exceedance (run-2 pre-registered value = 100)")
 	paired := flag.Bool("paired", false, "with -compare: print the CRN paired per-request analysis (McNemar on exceedance + paired bootstrap p99, variance reduction vs unpaired)")
+	seed := flag.Int64("seed", 0, "chaos seed the gateway ran with (label, recorded in the row; pooled across seeds by -pareto)")
+	rule := flag.String("rule", "", "hedge delay rule label recorded in the row: p95 | gap")
+	pareto := flag.Bool("pareto", false, "with -compare: print the EXPLORATORY per-tail Pareto table (pools seeds by tail×budget×rule; no verdicts)")
 	flag.Parse()
 
 	if *compare != "" {
+		if *pareto {
+			if err := printPareto(*compare, *exceedMs); err != nil {
+				fmt.Fprintln(os.Stderr, "pareto:", err)
+				os.Exit(1)
+			}
+			return
+		}
 		if *paired {
 			if err := printPairedAnalysis(*compare, *exceedMs); err != nil {
 				fmt.Fprintln(os.Stderr, "paired:", err)
@@ -93,6 +105,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "run:", err)
 		os.Exit(1)
 	}
+	res.Seed = *seed
+	res.Rule = *rule
 	if err := appendJSONL(*out, res); err != nil {
 		fmt.Fprintln(os.Stderr, "write:", err)
 		os.Exit(1)
@@ -566,6 +580,192 @@ func pairedBootstrapP99DropCI(offA, armA []float64, iters int) (lo, hi float64) 
 	}
 	sort.Float64s(drops)
 	return pctl(drops, 2.5), pctl(drops, 97.5)
+}
+
+// printPareto is the EXPLORATORY Part-B sweep table (NO verdicts). It reads every
+// row, pools the measured TTFTs across seeds by (tail, budget, rule) for arms and
+// by tail for off, and prints a per-tail Pareto table: exceedance P(TTFT>thr)
+// off→arm with Wilson 95% CIs, the p50 delta, the extra-request rate and the
+// wasted-input PROXY. Rows are ordered by arm exceedance (best tail first).
+func printPareto(path string, exceedMs float64) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	type cell struct {
+		ttfts  []float64
+		hedged []float64 // per-seed extra-request rates, to average
+		budget float64
+		paired map[int64]map[string]float64 // seed → (nonce → TTFT ms); for the within-seed CRN pairing
+	}
+	type armK struct {
+		tail   float64
+		budget float64
+		rule   string
+	}
+	offByTail := map[float64]*cell{}
+	arms := map[armK]*cell{}
+	var tails []float64
+	seenTail := map[float64]bool{}
+
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 1<<20), 1<<26)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var r armResult
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			return err
+		}
+		if !seenTail[r.Tail] {
+			seenTail[r.Tail] = true
+			tails = append(tails, r.Tail)
+		}
+		addPaired := func(c *cell) {
+			if len(r.Paired) == 0 {
+				return
+			}
+			if c.paired == nil {
+				c.paired = map[int64]map[string]float64{}
+			}
+			m := c.paired[r.Seed]
+			if m == nil {
+				m = map[string]float64{}
+				c.paired[r.Seed] = m
+			}
+			for nonce, ms := range r.Paired {
+				m[nonce] = ms
+			}
+		}
+		if r.Arm == "off" {
+			c := offByTail[r.Tail]
+			if c == nil {
+				c = &cell{}
+				offByTail[r.Tail] = c
+			}
+			c.ttfts = append(c.ttfts, r.TTFTs...)
+			addPaired(c)
+			continue
+		}
+		rule := r.Rule
+		if rule == "" {
+			rule = "p95" // default percentile rule
+		}
+		k := armK{r.Tail, r.Budget, rule}
+		c := arms[k]
+		if c == nil {
+			c = &cell{budget: r.Budget}
+			arms[k] = c
+		}
+		c.ttfts = append(c.ttfts, r.TTFTs...)
+		c.hedged = append(c.hedged, r.HedgedRate)
+		addPaired(c)
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	sort.Float64s(tails)
+
+	fmt.Printf("D28.1 hedge — EXPLORATORY Pareto sweep (seeds pooled; NO accept/reject)\n")
+	fmt.Printf("exceedance = P(TTFT > %.0f ms), Wilson 95%% CI; extra-req & wasted-input are the hedge rate (PROXY);\n", exceedMs)
+	fmt.Printf("CRN net = paired (b-c)/n on the exceedance indicator over common nonces (within seed, pooled), McNemar p\n\n")
+
+	for _, tf := range tails {
+		off := offByTail[tf]
+		if off == nil {
+			continue
+		}
+		offT := sortedCopy(off.ttfts)
+		kOff, nOff := exceedCount(offT, exceedMs), len(offT)
+		pOff, _, _ := wilson(kOff, nOff)
+		offP50 := pctl(offT, 50)
+		fmt.Printf("=== tail = %.0f%% ===  off: exceedance=%.2f%% (n=%d)  p50=%.1fms\n", tf*100, pOff*100, nOff, offP50)
+		fmt.Printf("  %-7s %-5s  %-22s  %-8s  %-9s  %-9s  %-18s\n", "budget", "rule", "exceedance arm [95% CI]", "p50 Δ", "extra-req", "wasted*", "CRN net [McNemar p]")
+
+		// collect this tail's arm cells, order by arm exceedance (Pareto: lowest first)
+		type row struct {
+			budget             float64
+			rule               string
+			pArm, loArm, hiArm float64
+			p50d, extra        float64
+			net, mcp           float64 // CRN paired: net (b-c)/n improvement + McNemar p (pooled over seeds)
+			pairN              int
+		}
+		var rows []row
+		for k, c := range arms {
+			if k.tail != tf {
+				continue
+			}
+			armT := sortedCopy(c.ttfts)
+			kArm, nArm := exceedCount(armT, exceedMs), len(armT)
+			pArm, lo, hi := wilson(kArm, nArm)
+			p50d := 0.0
+			if offP50 > 0 {
+				p50d = (pctl(armT, 50) - offP50) / offP50 * 100
+			}
+			// CRN paired: for each seed, align off vs arm over COMMON nonces (same
+			// logical request, same injected slow-ness); pool discordant counts.
+			var b, c2, ntot int
+			for seed, am := range c.paired {
+				om := off.paired[seed]
+				if om == nil {
+					continue
+				}
+				for nonce, ams := range am {
+					oms, ok := om[nonce]
+					if !ok {
+						continue
+					}
+					ntot++
+					offSlow, armSlow := oms > exceedMs, ams > exceedMs
+					if offSlow && !armSlow {
+						b++ // off slow, arm fast ⇒ improvement
+					} else if !offSlow && armSlow {
+						c2++ // off fast, arm slow ⇒ regression
+					}
+				}
+			}
+			net, mcp := 0.0, 1.0
+			if ntot > 0 {
+				net = float64(b-c2) / float64(ntot)
+			}
+			if b+c2 > 0 {
+				chi2 := math.Pow(math.Abs(float64(b-c2))-1, 2) / float64(b+c2) // continuity-corrected
+				mcp = math.Erfc(math.Sqrt(chi2 / 2))
+			}
+			rows = append(rows, row{k.budget, k.rule, pArm, lo, hi, p50d, mean(c.hedged), net, mcp, ntot})
+		}
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].pArm != rows[j].pArm {
+				return rows[i].pArm < rows[j].pArm
+			}
+			return rows[i].budget < rows[j].budget
+		})
+		for _, r := range rows {
+			ci := fmt.Sprintf("%.2f%% [%.2f,%.2f]", r.pArm*100, r.loArm*100, r.hiArm*100)
+			paired := fmt.Sprintf("%+.2f%% [p=%.3g]", r.net*100, r.mcp)
+			fmt.Printf("  %-7.2f %-5s  %-22s  %+7.1f%%  %8.2f%%  %8.2f%%  %-18s\n",
+				r.budget, r.rule, ci, r.p50d, r.extra*100, r.extra*100, paired)
+		}
+		fmt.Println()
+	}
+	fmt.Printf("(EXPLORATORY: Part-B tuning, seeds 1–2 only, no ACCEPT/REJECT — the verdict waits for a pre-registered Run 3 on an unseen seed.)\n")
+	return nil
+}
+
+func mean(xs []float64) float64 {
+	if len(xs) == 0 {
+		return 0
+	}
+	s := 0.0
+	for _, v := range xs {
+		s += v
+	}
+	return s / float64(len(xs))
 }
 
 func sortedCopy(xs []float64) []float64 {

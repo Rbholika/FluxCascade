@@ -3,7 +3,10 @@ package chaos
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"math"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -11,6 +14,49 @@ import (
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
 )
+
+// TestCRNUniformityRegression guards E35: crnUnit draws must be ≈uniform. The
+// original FNV-1a-only map clustered the draws (weak high-bit avalanche on
+// prefix-sharing inputs); the splitmix64 finalizer fixes it. We check a 20-bin
+// chi-square over ≥10k pseudo-random nonces and that the PTTFTTail=0.03 tail-hit
+// fraction lands within a binomial tolerance of 3%.
+func TestCRNUniformityRegression(t *testing.T) {
+	const (
+		n     = 20000
+		bins  = 20
+		seed  = 12345
+		pTail = 0.03
+	)
+	var counts [bins]int
+	rng := rand.New(rand.NewSource(1)) // fixed ⇒ deterministic test
+	tailHits := 0
+	for i := 0; i < n; i++ {
+		nonce := fmt.Sprintf("req-%d-%x", i, rng.Int63())
+		u := crnUnit(seed, nonce, 't')
+		if u < 0 || u >= 1 {
+			t.Fatalf("draw out of [0,1): %v", u)
+		}
+		counts[int(u*bins)]++
+		if u < pTail {
+			tailHits++
+		}
+	}
+	exp := float64(n) / bins
+	chi2 := 0.0
+	for _, c := range counts {
+		d := float64(c) - exp
+		chi2 += d * d / exp
+	}
+	// df = 19; χ²_0.999(19) ≈ 43.82. Above ⇒ clustered (the E35 bug would hit ~thousands).
+	if chi2 > 43.82 {
+		t.Errorf("chi-square = %.1f over %d bins > 43.82 — draws not uniform (E35)", chi2, bins)
+	}
+	phat := float64(tailHits) / n
+	tol := 4 * math.Sqrt(pTail*(1-pTail)/n) // binomial 4σ
+	if math.Abs(phat-pTail) > tol {
+		t.Errorf("tail-hit rate %.4f not within %.4f of %.2f", phat, tol, pTail)
+	}
+}
 
 type fakeStream struct {
 	evs []canonical.Event
