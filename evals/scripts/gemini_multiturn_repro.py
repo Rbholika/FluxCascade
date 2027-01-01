@@ -26,6 +26,9 @@ with the repo venv. Synthetic data only, free tier, $0 (D17).
     export GEMINI_API_KEY=...            # you provide this; the script reads env
     .venv/Scripts/python evals/scripts/gemini_multiturn_repro.py
 
+    # Implicit-cache probe: send the SAME ~40k-token prompt twice, print raw usage.
+    .venv/Scripts/python evals/scripts/gemini_multiturn_repro.py --cache-probe
+
 Model + endpoint are read from evals/config/limits.yaml (the cited V2 values), so
 they never drift from the run config.
 """
@@ -82,6 +85,55 @@ def show(label: str, resp: httpx.Response) -> dict:
         return {}
 
 
+def _post_plain(url: str, key: str, messages: list[dict]) -> httpx.Response:
+    """A plain chat call (no tools), temperature 0, for the cache probe."""
+    return httpx.post(
+        url,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        json={"model": MODEL, "messages": messages, "stream": False, "temperature": 0},
+        timeout=120.0,
+    )
+
+
+def cache_probe(url: str, key: str) -> int:
+    """Send the SAME ~40k-token prompt twice and print the raw usage objects, to see
+    whether Gemini reports implicit prompt caching over its OpenAI-compat endpoint.
+
+    We do NOT assume a field name (CLAUDE.md rule 2). The candidate fields to look for
+    are the OpenAI-compat `usage.prompt_tokens_details.cached_tokens`
+    (https://platform.openai.com/docs/api-reference/chat/object, `usage`) and Gemini's
+    native `cached_content_token_count` (V2, https://ai.google.dev/gemini-api/docs/openai).
+    This script only REVEALS the raw usage; it claims nothing about caching."""
+    # ~40k-token stable prefix via chars/4: ~160k chars of synthetic filler. Implicit
+    # caching (if any) keys on the repeated prefix, so the identical big system message
+    # is sent both times; the user turn is tiny and identical.
+    unit = "Synthetic reference line for an implicit-cache probe; contains no real data. "
+    filler = (unit * (160_000 // len(unit) + 1))[:160_000]
+    messages = [{"role": "system", "content": filler},
+                {"role": "user", "content": "Reply with the single word OK."}]
+    approx = sum(len(m["content"]) for m in messages) // 4
+    print(f"cache probe: the SAME ~{approx}-token prompt, sent twice (temperature=0).")
+    for i in (1, 2):
+        r = _post_plain(url, key, messages)
+        body = show(f"CACHE PROBE call {i}", r)
+        usage = body.get("usage") or {}
+        print(f"--- call {i} usage (raw):            {json.dumps(usage, ensure_ascii=False)}")
+        print(f"--- call {i} prompt_tokens_details:  "
+              f"{json.dumps(usage.get('prompt_tokens_details'), ensure_ascii=False)}")
+    print(
+        "\nHOW TO READ THIS:\n"
+        "  * If call 2's usage shows a cached-tokens field > 0 (e.g.\n"
+        "    prompt_tokens_details.cached_tokens, or a Gemini cached_content_token_count),\n"
+        "    that is the implicit-cache signal. THEN map that exact field into the\n"
+        "    gateway's usage as cached_input_tokens, citing it (provider/openaicompat\n"
+        "    response usage parse) — and only then may we state Gemini implicit caching.\n"
+        "  * If neither call reports a cached field (or it stays 0), Gemini is NOT\n"
+        "    reporting implicit cache over the OpenAI-compat endpoint here — say exactly\n"
+        "    that and claim no caching. The gateway does not emit cached_input_tokens\n"
+        "    from any observed field yet, so it stays 0 until this probe shows one.")
+    return 0
+
+
 def main() -> int:
     key = os.getenv("GEMINI_API_KEY")
     if not key:
@@ -90,6 +142,8 @@ def main() -> int:
         return 2
     url = endpoint()
     print(f"endpoint: {url}\nmodel:    {MODEL}")
+    if "--cache-probe" in sys.argv:
+        return cache_probe(url, key)
 
     # Turn 1: prompt the model to call the tool.
     messages = [
