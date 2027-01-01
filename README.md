@@ -75,14 +75,27 @@ make up          # starts compose profile `core`, waits for healthy
 make migrate     # apply sql/ migrations (idempotent)
 make seed        # load tool catalog + embeddings (fastembed ONNX, ~3.7 s, CPU)
 
-# 2. Start the three native services, each in its own Git Bash / terminal:
-make run-ret     # retrieval-py  (FastAPI, :8000)
-make run-mock    # mock upstreams (:8081 OpenAI, :8082 Anthropic) — no keys needed
-make run-gw      # gateway        (:8080)
+# 2. Start retrieval-py — the ONLY long-running service the benchmark needs by hand.
+#    Leave it running in its own Git Bash / terminal:
+make run-ret     # retrieval-py (FastAPI, :8090)
 
 # 3. Run the mock benchmark ($0) and regenerate the tables:
 make bench SCENARIO=all-mock
 python evals/analyze.py --markdown
+```
+
+> **Do not start `make run-gw` or `make run-mock` for the benchmark.** flux-bench owns
+> the gateway + mock upstreams: it starts a fresh gateway (`GatewayStack`) and a shared
+> mock (`MockServer`) itself, once per condition, on `:8080` / `:8081` / `:8082`. If you
+> also run them by hand they collide on those ports and the agent's role key hits the
+> wrong gateway (a 401). `make bench` needs only **infra (`make up`) + retrieval
+> (`make run-ret`)** up.
+
+**Poking the gateway by hand (optional, not for the benchmark).** To `curl` the gateway directly against mocks, start the two it needs in their own terminals — this is a separate path from `make bench`, which manages its own:
+
+```bash
+make run-mock    # mock upstreams (:8081 OpenAI, :8082 Anthropic) — no keys needed
+make run-gw      # gateway        (:8080)
 ```
 
 Tests: `make test` (Go `go test ./...` + `pytest`). **Note:** Go's `-race` build needs a C toolchain (cgo/gcc); on a machine without one, `make test` runs Go tests without `-race`. CI runs the race build.
@@ -284,7 +297,7 @@ See [`docs/17-RISKS.md`](docs/17-RISKS.md). Highlights: a history-aware pacer es
 
 ## Reproducing the numbers
 
-1. `make up migrate seed`, start the three services, `make bench SCENARIO=<name>`.
+1. `make up migrate seed`, start retrieval (`make run-ret`), then `make bench SCENARIO=<name>` — the harness starts its own gateway + mock per condition, so nothing else is started by hand for a mock run.
 2. Every published file is under `evals/results/published/` and carries `git_sha`, `scenario`, `config_hash`, `seed`, `upstream` and the `synthetic` label. A file's SHA names the exact committed, clean code that produced it (the eval refuses to run on a dirty tree unless `--allow-dirty`, which stamps the rows and filename `dirty`).
 3. `python evals/analyze.py --markdown` regenerates the tables; `python scripts/check_numbers.py` asserts every hand-cited README number is in `docs/18-MEASUREMENTS-LOG.md`.
 
