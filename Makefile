@@ -45,9 +45,10 @@ venv: ## Create the shared .venv and install both packages + dev tools
 	$(VENV_PY) -m pip install --upgrade pip
 	$(VENV_PY) -m pip install -e retrieval-py -e evals -r requirements-dev.txt
 
-lint: ## Static checks: go vet + ruff (from the venv)
+lint: ## Static checks: go vet + ruff + README number-check (from the venv)
 	cd gateway-go && go vet ./...
-	$(VENV_PY) -m ruff check retrieval-py evals
+	$(VENV_PY) -m ruff check retrieval-py evals scripts
+	$(VENV_PY) scripts/check_numbers.py
 
 fmt: ## Format Go and Python
 	cd gateway-go && gofmt -w .

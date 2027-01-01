@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Fail if a hand-cited README result number is not in docs/18-MEASUREMENTS-LOG.md.
 
 The README's curated results live between `<!-- CHECK_NUMBERS:BEGIN -->` and
