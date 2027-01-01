@@ -138,7 +138,7 @@ M7 is Groq→Ollama `llama3.2:3b`, `2026-12-31_real-failover-tax_195df47.jsonl` 
 <details>
 <summary><b>Full auto-generated tables</b> (<code>python evals/analyze.py --markdown</code>; includes mock/scratch scenarios not cited above)</summary>
 
-These are regenerated from the published result files, not hand-typed — regenerate to audit (`python evals/analyze.py --markdown`). They include mock-token numbers (labeled `(mock)`) and scratch scenarios that are intentionally **not** headline metrics, so `check_numbers.py` does not scan this section. Generated at commit `1d21fdb`.
+These are regenerated from the published result files, not hand-typed — regenerate to audit (`python evals/analyze.py --markdown`). They include mock-token numbers (labeled `(mock)`) and scratch scenarios that are intentionally **not** headline metrics, so `check_numbers.py` does not scan this section. Generated from the published result files (mock scenarios re-run clean at sha `96d3e3e`).
 
 ### Table A — Retrieval & selection _(synthetic benchmark; N per row)_
 
@@ -161,12 +161,12 @@ These are regenerated from the published result files, not hand-typed — regene
 | scenario:condition | input tokens (mean) | prefix-change turns (mean) | offloaded bytes (mean) | list price | N | upstream |
 |---|---|---|---|---|---|---|
 | strategy-sweep:full_catalog | 92465 (mock) | 0.0 | 26995 | TBD | 6 | mock |
-| strategy-sweep:per_turn | 5397 (mock) | 0.0 | 26995 | TBD | 6 | mock |
+| strategy-sweep:per_turn | 5345 (mock) | 0.0 | 26995 | TBD | 6 | mock |
 | strategy-sweep:per_task | 4680 (mock) | 0.0 | 26995 | TBD | 6 | mock |
 | strategy-sweep:core_plus_search | 3255 (mock) | 0.0 | 26995 | TBD | 6 | mock |
 | offload-on-off:offload_on | 4680 (mock) | 0.0 | 26995 | TBD | 6 | mock |
 | offload-on-off:offload_off | 12253 (mock) | 0.0 | 0 | TBD | 6 | mock |
-| cache-threshold:k_small | 1764 (mock) | 0.0 | 26995 | TBD | 6 | mock |
+| cache-threshold:k_small | 1769 (mock) | 0.0 | 26995 | TBD | 6 | mock |
 | cache-threshold:k_large | 4680 (mock) | 0.0 | 26995 | TBD | 6 | mock |
 | select-full-vs-rag:full_catalog | 147280 | 0.0 | 9375 | TBD | 6 | gemini |
 | select-full-vs-rag:per_task | 8336 | 0.0 | 9375 | TBD | 6 | gemini |
@@ -175,10 +175,10 @@ These are regenerated from the published result files, not hand-typed — regene
 
 | scenario:condition | turn P50 | turn P95 | N turns | upstream |
 |---|---|---|---|---|
-| strategy-sweep:full_catalog | 17.7 | 26.5 | 16 | mock |
-| strategy-sweep:per_turn | 52.4 | 66.0 | 16 | mock |
-| strategy-sweep:per_task | 8.3 | 11.1 | 16 | mock |
-| strategy-sweep:core_plus_search | 8.0 | 11.3 | 16 | mock |
+| strategy-sweep:full_catalog | 22.2 | 40.1 | 16 | mock |
+| strategy-sweep:per_turn | 52.4 | 64.0 | 16 | mock |
+| strategy-sweep:per_task | 8.7 | 13.8 | 16 | mock |
+| strategy-sweep:core_plus_search | 8.8 | 32.2 | 16 | mock |
 | select-full-vs-rag:full_catalog | 1474.1 | 3923.5 | 26 | gemini |
 | select-full-vs-rag:per_task | 1970.6 | 2518.7 | 21 | gemini |
 | real-free-tier:per_task | 515.8 | 1398.5 | 18 | groq |
@@ -188,7 +188,7 @@ These are regenerated from the published result files, not hand-typed — regene
 | scenario:condition | completion | 95% Wilson | N | excl | upstream |
 |---|---|---|---|---|---|
 | chaos-429-storm:with_router | 1.00 | [0.61, 1.00] | 6 | 0 | mock |
-| chaos-429-storm:without_router | 0.00 | [0.00, 0.39] | 6 | 0 | mock |
+| chaos-429-storm:without_router | 0.00 | [0.00, 0.49] | 4 | excl=2,inf=0 | mock |
 | chaos-ttft-spike:with_router | 1.00 | [0.61, 1.00] | 6 | 0 | mock |
 | chaos-ttft-spike:without_router | 1.00 | [0.61, 1.00] | 6 | 0 | mock |
 | chaos-midstream:single | 0.00 | [0.00, 0.39] | 6 | 0 | mock |
@@ -198,9 +198,9 @@ These are regenerated from the published result files, not hand-typed — regene
 
 | tax | backup cache | Δ tokens (mean) | Δ ms total-latency (mean) | Δ usd | N tasks | upstream |
 |---|---|---|---|---|---|---|
-| M7 | cold | -64 | 1.5 | TBD | 6 | mock |
-| M7 | warm | -64 | 3.0 | TBD | 6 | mock |
-| M7 cache (cold−warm total-latency) | Ollama only | 0 | -1.5 | – | 6 | ollama |
+| M7 | cold | -64 | 0.1 | TBD | 6 | mock |
+| M7 | warm | -64 | 0.2 | TBD | 6 | mock |
+| M7 cache (cold−warm total-latency) | Ollama only | 0 | -0.0 | – | 6 | ollama |
 
 **real-failover-tax** — provider tax vs baseline (same nonce prefix), per cache state. Δ ms is TOTAL request latency (Groq baseline → Ollama failover), which at temp 0.8 is confounded by output length; the cache component below uses prompt-eval ms only:
 
@@ -216,9 +216,9 @@ _Excluded from the pairs — warm-up request total: warmup_ms=7016.9 (one unrela
 
 _Not run (stretch, STEP-18+)._
 
-_On a synthetic benchmark. Sources: `2026-12-30_retrieval-ablation_d10d584.jsonl` sha=d10d584; `2026-12-31_cache-threshold_171ef98.jsonl` sha=171ef98; `2026-12-31_chaos-429-storm_171ef98.jsonl` sha=171ef98; `2026-12-31_chaos-midstream_a566c9a-dirty.jsonl` sha=a566c9a-dirty (DIRTY/scratch); `2026-12-31_chaos-ttft-spike_171ef98.jsonl` sha=171ef98; `2026-12-31_failover-tax_171ef98.jsonl` sha=171ef98; `2026-12-31_offload-on-off_171ef98.jsonl` sha=171ef98; `2026-12-31_strategy-sweep_171ef98.jsonl` sha=171ef98; `2026-12-31_real-failover-tax_195df47.jsonl` sha=195df47; `2027-01-01_real-free-tier_d5cf2cf.jsonl` sha=d5cf2cf; `2027-01-01_select-full-vs-rag_786ac4b.jsonl` sha=786ac4b._
+_On a synthetic benchmark. Sources: `2026-12-30_retrieval-ablation_d10d584.jsonl` sha=d10d584; `2027-01-01_cache-threshold_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_chaos-429-storm_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_chaos-midstream_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_chaos-ttft-spike_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_failover-tax_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_offload-on-off_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_strategy-sweep_96d3e3e.jsonl` sha=96d3e3e; `2026-12-31_real-failover-tax_195df47.jsonl` sha=195df47; `2027-01-01_real-free-tier_d5cf2cf.jsonl` sha=d5cf2cf; `2027-01-01_select-full-vs-rag_786ac4b.jsonl` sha=786ac4b._
 
-_Table A retrieval cites the published run. Published (d10d584): hybrid recall@5=0.683, MRR=0.538. STEP-17 re-run (c937227-dirty): recall@5=0.693, MRR=0.545. Both computed from the files; retrieval is an exact scan (no ANN)._
+_Table A retrieval cites the published run. Published (d10d584): hybrid recall@5=0.683, MRR=0.538. STEP-17 re-run (96d3e3e): recall@5=0.693, MRR=0.554. Both computed from the files; retrieval is an exact scan (no ANN)._
 
 </details>
 
