@@ -111,7 +111,7 @@ Tests: `make test` (Go `go test ./...` + `pytest`). **Note:** Go's `-race` build
 | full_catalog | 0.211 | 1/6 = 0.17 [0.03, 0.56] | 147280 (33988) |
 | per_task (RAG, k≈9) | 0.633 | 3/6 = 0.50 [0.19, 0.81] | 8336 (2382) |
 
-per_task selected better (directional; the intervals [0.03, 0.56] and [0.19, 0.81] overlap, so **no ratio is claimed**). **Token reduction: 17.7× per task** (147280 / 8336) and **14.3× per turn** (33988 / 2382). One full_catalog row hit a provider rate limit (no backup in this scenario); excluding it as `rate_limited` gives full_catalog mean F1 0.253, exact 1/5 = 0.20 [0.04, 0.62] (both scorings are in the log).
+per_task selected better (directional; the intervals [0.03, 0.56] and [0.19, 0.81] overlap, so **no ratio is claimed**). **Token reduction: 14.3× per turn** (33988 / 2382) — the apples-to-apples figure, since it divides out how many turns each strategy took. The **per-task** figure is **17.7×** (147280 / 8336), larger partly because full_catalog ran *more* turns, and some of those extra turns are failure loops (wrong/repeated tool calls), not useful work — so per-turn is the more honest headline. One full_catalog row hit a provider rate limit (no backup in this scenario); excluding it as `rate_limited` gives full_catalog mean F1 0.253, exact 1/5 = 0.20 [0.04, 0.62] (both scorings are in the log).
 
 ### M6 task completion — N=6
 
@@ -121,7 +121,7 @@ per_task selected better (directional; the intervals [0.03, 0.56] and [0.19, 0.8
 | Gemini `gemini-3.5-flash-lite` — per_task | 3/6 = 0.50 [0.19, 0.81] | `786ac4b` |
 | Groq `openai/gpt-oss-20b` — per_task | 2/6 = 0.33 [0.10, 0.70] | `d5cf2cf` |
 
-Gemini completion is measurable for the first time in run `786ac4b` (the thought-signature chain now works end to end). `2027-01-01_real-free-tier_d5cf2cf.jsonl` for Groq.
+Gemini completion is measurable for the first time in run `786ac4b` (the thought-signature chain now works end to end). `2027-01-01_real-free-tier_d5cf2cf.jsonl` for Groq. **Caveat on the Groq 2/6:** this is the `d5cf2cf` re-run (up from 1/6 in the first run `195df47`); the extra pass is attributable to sampling variance and/or an `answer_variants` formatting match (rule (c), e.g. p95 ↔ "95th percentile", active in `d5cf2cf` but not `195df47`) — the two are **not distinguishable** from the stored rows (they predate the `final_answer` field), so no causal claim.
 
 ### M5 latency / M7 failover tax
 
