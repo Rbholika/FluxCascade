@@ -8,6 +8,7 @@ package chaos
 
 import (
 	"context"
+	"encoding/binary"
 	"hash/fnv"
 	"math/rand"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
 )
 
 // Profile is a fault-injection profile. Probabilities are in [0,1]. Window>0
@@ -59,13 +61,14 @@ type Provider struct {
 	mu    sync.Mutex
 	rng   *rand.Rand
 	calls int
+	seed  int64 // kept for common-random-numbers tail/jitter (D28 sweep)
 
 	cache *prefixCache // non-nil only when CacheAware
 }
 
 // New wraps inner with the given profile and seed.
 func New(inner provider.Provider, prof Profile, seed int64) *Provider {
-	p := &Provider{inner: inner, prof: prof, rng: rand.New(rand.NewSource(seed))}
+	p := &Provider{inner: inner, prof: prof, rng: rand.New(rand.NewSource(seed)), seed: seed}
 	if prof.CacheAware {
 		p.cache = newPrefixCache(4096)
 	}
@@ -81,6 +84,23 @@ func (p *Provider) Wire() canonical.WireFormat { return p.inner.Wire() }
 // exactly the "no failover after the first byte" case the router must handle.
 func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider.EventStream, error) {
 	active, r429, cut, tail, jitterMs := p.roll()
+
+	// Common random numbers (D28 sweep): if the request carries a nonce, the tail
+	// and jitter draws are a deterministic function of (seed, nonce) instead of
+	// the sequential RNG. Then every arm — and every retry/hedge — sees the SAME
+	// slow requests regardless of call order or concurrency, which is what makes a
+	// paired per-request comparison valid. 429/cut stay on the RNG (not varied
+	// here). Only overridden when active (a suppressed-window call stays inert).
+	if active {
+		if nonce, ok := telemetry.RequestNonceFrom(ctx); ok {
+			dtail, djitter := crnDraws(p.seed, nonce)
+			tail = dtail < p.prof.PTTFTTail
+			jitterMs = 0
+			if p.prof.JitterTTFTMs > 0 {
+				jitterMs = int(djitter * float64(p.prof.JitterTTFTMs))
+			}
+		}
+	}
 
 	if active && r429 {
 		// Same error type as a real 429, so the breaker counts it identically.
@@ -138,6 +158,39 @@ func (p *Provider) roll() (active, inject429, injectCut, injectTail bool, jitter
 		jitterMs = int(djitter * float64(p.prof.JitterTTFTMs))
 	}
 	return true, d429 < p.prof.P429, dcut < p.prof.PMidstreamCut, dtail < p.prof.PTTFTTail, jitterMs
+}
+
+// crnDraws derives two independent uniform [0,1) draws (tail, jitter) from the
+// seed and a per-request nonce, via FNV-1a over seed‖nonce with a one-byte domain
+// separator so the two draws are uncorrelated. Deterministic and order-free: the
+// same (seed, nonce) always yields the same pair, so two arms draw identically.
+func crnDraws(seed int64, nonce string) (tail, jitter float64) {
+	return crnUnit(seed, nonce, 't'), crnUnit(seed, nonce, 'j')
+}
+
+func crnUnit(seed int64, nonce string, domain byte) float64 {
+	h := fnv.New64a()
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], uint64(seed))
+	_, _ = h.Write(b[:])
+	_, _ = h.Write([]byte{domain})
+	_, _ = h.Write([]byte(nonce))
+	// FNV-1a has weak avalanche on short inputs that share a long common prefix
+	// (here seed+domain), and its HIGH bits barely move — taking the top bits
+	// directly clusters the draws. Run the hash through a splitmix64 finalizer to
+	// diffuse every bit before mapping the top 53 bits to [0,1).
+	return float64(mix64(h.Sum64())>>11) / float64(uint64(1)<<53)
+}
+
+// mix64 is the splitmix64 finalizer — a strong bijective bit-mixer, so nearby or
+// prefix-sharing FNV outputs become well-spread uint64s.
+func mix64(x uint64) uint64 {
+	x ^= x >> 30
+	x *= 0xbf58476d1ce4e5b9
+	x ^= x >> 27
+	x *= 0x94d049bb133111eb
+	x ^= x >> 31
+	return x
 }
 
 // cutStream forwards the first event, then returns an upstream error — a

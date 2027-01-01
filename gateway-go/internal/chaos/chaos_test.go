@@ -9,6 +9,7 @@ import (
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
 )
 
 type fakeStream struct {
@@ -131,6 +132,91 @@ func TestCacheAwareTailOnlyOnMiss(t *testing.T) {
 	}
 	if time.Since(start) > time.Second {
 		t.Fatal("warm cache hit still paid the tail")
+	}
+}
+
+func TestCRNDrawsDeterministicAndPure(t *testing.T) {
+	seed, nonce := int64(777), "m123"
+	tl, jt := crnDraws(seed, nonce)
+	tl2, jt2 := crnDraws(seed, nonce)
+	if tl != tl2 || jt != jt2 {
+		t.Fatalf("crnDraws not deterministic: (%v,%v) vs (%v,%v)", tl, jt, tl2, jt2)
+	}
+	if tl < 0 || tl >= 1 || jt < 0 || jt >= 1 {
+		t.Fatalf("draws out of [0,1): tail=%v jitter=%v", tl, jt)
+	}
+	if a, _ := crnDraws(seed, "m124"); a == tl {
+		t.Errorf("draw insensitive to nonce")
+	}
+	if a, _ := crnDraws(778, nonce); a == tl {
+		t.Errorf("draw insensitive to seed")
+	}
+	if tl == jt {
+		t.Errorf("tail and jitter draws not domain-separated")
+	}
+}
+
+// The tail DECISION for a nonce must be a function of (seed, nonce) only — not of
+// the provider's RNG state. Two providers with the same seed but different call
+// histories must agree, which is what lets every sweep arm see the same slow
+// requests (common random numbers). The cancelled-ctx trick observes whether the
+// (tail) delay path is taken without actually sleeping.
+func TestCRNTailDecisionIndependentOfCallOrder(t *testing.T) {
+	seed, nonce := int64(99), "m7"
+	dtail, _ := crnDraws(seed, nonce)
+
+	nonceCtx := func(cancelled bool) context.Context {
+		ctx := context.Background()
+		if cancelled {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			cancel()
+		}
+		return telemetry.WithRequestNonce(ctx, nonce)
+	}
+	// Desync a provider's RNG by N calls. roll() (which advances the RNG) runs
+	// before any delay, so a cancelled, nonce-less ctx advances the RNG without
+	// ever sleeping on an injected delay.
+	cancelled := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	desync := func(p *Provider, n int) {
+		for i := 0; i < n; i++ {
+			_, _ = p.Stream(cancelled(), &canonical.Request{})
+		}
+	}
+
+	// Threshold just above the draw ⇒ the tail MUST fire for this nonce on any
+	// provider regardless of how many prior calls advanced its RNG.
+	profOn := Profile{PTTFTTail: dtail + 1e-6, TailTTFTMs: 10_000}
+	p1 := New(&fakeProvider{}, profOn, seed)
+	p2 := New(&fakeProvider{}, profOn, seed)
+	desync(p2, 37)
+	_, e1 := p1.Stream(nonceCtx(true), &canonical.Request{})
+	_, e2 := p2.Stream(nonceCtx(true), &canonical.Request{})
+	if !errors.Is(e1, context.Canceled) || !errors.Is(e2, context.Canceled) {
+		t.Fatalf("tail should fire for the nonce on both arms: e1=%v e2=%v", e1, e2)
+	}
+
+	// Threshold just below the draw ⇒ the tail must NOT fire: opens promptly even
+	// on a live ctx, again independent of call order.
+	if dtail > 1e-6 {
+		profOff := Profile{PTTFTTail: dtail - 1e-6, TailTTFTMs: 10_000}
+		q1 := New(&fakeProvider{}, profOff, seed)
+		q2 := New(&fakeProvider{}, profOff, seed)
+		desync(q2, 5)
+		start := time.Now()
+		if _, err := q1.Stream(nonceCtx(false), &canonical.Request{}); err != nil {
+			t.Fatalf("q1 should open (no tail): %v", err)
+		}
+		if _, err := q2.Stream(nonceCtx(false), &canonical.Request{}); err != nil {
+			t.Fatalf("q2 should open (no tail): %v", err)
+		}
+		if time.Since(start) > time.Second {
+			t.Fatal("tail fired below the draw")
+		}
 	}
 }
 

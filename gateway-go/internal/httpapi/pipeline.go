@@ -167,9 +167,14 @@ func (s *Server) setFluxHeaders(r *http.Request, h http.Header, pr *prepResult, 
 // and key its TTFT estimator. A no-op in effect when hedging is off (the router
 // ignores the plan), so it is always attached.
 func withHedgePlan(r *http.Request, pr *prepResult) *http.Request {
-	return r.WithContext(router.WithHedgePlan(r.Context(), router.HedgePlan{
+	ctx := router.WithHedgePlan(r.Context(), router.HedgePlan{
 		PrefixHash: pr.prefixHash,
-	}))
+	})
+	// D28 sweep: carry a per-request nonce so the chaos decorator can make a
+	// common-random-numbers fault decision (same nonce across arms ⇒ the same
+	// requests are slow, paired comparison). No-op when the header is absent.
+	ctx = telemetry.WithRequestNonce(ctx, r.Header.Get(telemetry.HdrRequestNonce))
+	return r.WithContext(ctx)
 }
 
 // ms renders a duration as milliseconds with microsecond precision, for the

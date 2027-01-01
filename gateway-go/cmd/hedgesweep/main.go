@@ -30,27 +30,30 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
 )
 
 type armResult struct {
-	Arm         string         `json:"arm"`
-	Tail        float64        `json:"tail_frac"`
-	ColdFrac    float64        `json:"cold_frac"`
-	Budget      float64        `json:"budget"`
-	N           int            `json:"n"`
-	RPS         int            `json:"rps"`
-	P50         float64        `json:"p50_ms"`
-	P95         float64        `json:"p95_ms"`
-	P99         float64        `json:"p99_ms"`
-	HedgedRate  float64        `json:"hedged_rate"` // extra-request rate (also the wasted-input fraction)
-	CancelP50Ms float64        `json:"cancel_p50_ms"`
-	CancelP99Ms float64        `json:"cancel_p99_ms"`
-	FiredTotal  int64          `json:"fired_total"` // cumulative, incl. warmup
-	Winners     map[string]int `json:"winners"`
-	Errors      int            `json:"errors"`
-	TTFTs       []float64      `json:"ttfts_ms"`
-	Note        string         `json:"note"`
-	TS          string         `json:"ts"`
+	Arm         string             `json:"arm"`
+	Tail        float64            `json:"tail_frac"`
+	ColdFrac    float64            `json:"cold_frac"`
+	Budget      float64            `json:"budget"`
+	N           int                `json:"n"`
+	RPS         int                `json:"rps"`
+	P50         float64            `json:"p50_ms"`
+	P95         float64            `json:"p95_ms"`
+	P99         float64            `json:"p99_ms"`
+	HedgedRate  float64            `json:"hedged_rate"` // extra-request rate (also the wasted-input fraction)
+	CancelP50Ms float64            `json:"cancel_p50_ms"`
+	CancelP99Ms float64            `json:"cancel_p99_ms"`
+	FiredTotal  int64              `json:"fired_total"` // cumulative, incl. warmup
+	Winners     map[string]int     `json:"winners"`
+	Errors      int                `json:"errors"`
+	TTFTs       []float64          `json:"ttfts_ms"`
+	Paired      map[string]float64 `json:"paired,omitempty"` // nonce → TTFT ms (unsorted), for the CRN paired analysis
+	Note        string             `json:"note"`
+	TS          string             `json:"ts"`
 }
 
 func main() {
@@ -67,9 +70,17 @@ func main() {
 	compare := flag.String("compare", "", "instead of running, read this JSONL and print the per-tail arms tables + verdicts")
 	metric := flag.String("metric", "p99", "verdict metric for -compare: p99 (run 1, bootstrap p99-drop) | exceedance (run 2, P(TTFT>exceed-ms) with Wilson CIs)")
 	exceedMs := flag.Float64("exceed-ms", 100, "exceedance threshold in ms for -metric exceedance (run-2 pre-registered value = 100)")
+	paired := flag.Bool("paired", false, "with -compare: print the CRN paired per-request analysis (McNemar on exceedance + paired bootstrap p99, variance reduction vs unpaired)")
 	flag.Parse()
 
 	if *compare != "" {
+		if *paired {
+			if err := printPairedAnalysis(*compare, *exceedMs); err != nil {
+				fmt.Fprintln(os.Stderr, "paired:", err)
+				os.Exit(1)
+			}
+			return
+		}
 		if err := printCompare(*compare, *metric, *exceedMs); err != nil {
 			fmt.Fprintln(os.Stderr, "compare:", err)
 			os.Exit(1)
@@ -99,17 +110,29 @@ func runArm(gw, key, arm string, tail, coldFrac, budget float64, n, warmup, rps 
 		"Content-Type":      "application/json",
 		"X-Flux-Session-Id": "sweep-" + arm,
 	}
+	// Seeded identically for every arm, so the cold/warm pattern is the SAME across
+	// arms (part of common random numbers — the other part is the nonce below).
 	rng := rand.New(rand.NewSource(99))
 	isCold := func() bool { return rng.Float64() < coldFrac }
+	// doReq with a per-request nonce header: identical across arms for the same
+	// logical request, so the chaos decorator injects the same tail/jitter (CRN).
+	req := func(cold bool, nonce string) (float64, bool, string, error) {
+		h := map[string]string{telemetry.HdrRequestNonce: nonce}
+		for k, v := range hdr {
+			h[k] = v
+		}
+		return doReq(client, url, h, chatBodyFor(arm, cold, nonce))
+	}
 
 	// Warm-up (discarded): primes connections, the prefix-warmth records, AND the
 	// per-(provider,warm) TTFT estimator so the percentile path is engaged before
 	// the measured window.
 	for i := 0; i < warmup; i++ {
-		_, _, _, _ = doReq(client, url, hdr, chatBody(arm, isCold(), i))
+		_, _, _, _ = req(isCold(), fmt.Sprintf("w%d", i))
 	}
 
 	ttfts := make([]float64, 0, n)
+	paired := make(map[string]float64, n)
 	winners := map[string]int{}
 	hedged, errs := 0, 0
 	interval := time.Second / time.Duration(maxi(rps, 1))
@@ -117,12 +140,14 @@ func runArm(gw, key, arm string, tail, coldFrac, budget float64, n, warmup, rps 
 	defer ticker.Stop()
 	for i := 0; i < n; i++ {
 		<-ticker.C
-		ms, h, winner, err := doReq(client, url, hdr, chatBody(arm, isCold(), warmup+i))
+		nonce := fmt.Sprintf("m%d", i) // identical across arms ⇒ paired
+		ms, h, winner, err := req(isCold(), nonce)
 		if err != nil {
 			errs++
 			continue
 		}
 		ttfts = append(ttfts, ms)
+		paired[nonce] = ms
 		if h {
 			hedged++
 		}
@@ -145,7 +170,7 @@ func runArm(gw, key, arm string, tail, coldFrac, budget float64, n, warmup, rps 
 		Arm: arm, Tail: tail, ColdFrac: coldFrac, Budget: effBudget, N: n, RPS: rps,
 		P50: pctl(ttfts, 50), P95: pctl(ttfts, 95), P99: pctl(ttfts, 99),
 		HedgedRate: rate, CancelP50Ms: cp50, CancelP99Ms: cp99, FiredTotal: fired,
-		Winners: winners, Errors: errs, TTFTs: ttfts,
+		Winners: winners, Errors: errs, TTFTs: ttfts, Paired: paired,
 		Note: "tail+jitter injected by chaos decorator (cache-aware: cold prefixes only), not a real provider",
 		TS:   time.Now().UTC().Format(time.RFC3339),
 	}, nil
@@ -211,13 +236,15 @@ func hedgeStats(c *http.Client, gw, key string) (budget, p50, p99 float64, fired
 	return s.Budget, s.CancelP50Ms, s.CancelP99Ms, s.FiredTotal
 }
 
-// chatBody builds a streaming OpenAI chat request. The system prompt is the
-// stable prefix the gateway hashes: unique per request when cold, fixed when
-// warm. The arm name keeps arms' prefixes disjoint.
-func chatBody(arm string, cold bool, nonce int) []byte {
+// chatBodyFor builds a streaming OpenAI chat request. The system prompt is the
+// stable prefix the gateway hashes: unique per request when cold (via the nonce),
+// fixed when warm. The arm name keeps arms' prefixes disjoint; the nonce is in
+// the COLD system prompt only, so cold prefixes stay unique while the nonce
+// header (which drives CRN) is the same string across arms.
+func chatBodyFor(arm string, cold bool, nonce string) []byte {
 	sys := "flux hedge sweep arm=" + arm + " warm"
 	if cold {
-		sys = fmt.Sprintf("flux hedge sweep arm=%s cold %d", arm, nonce)
+		sys = "flux hedge sweep arm=" + arm + " cold " + nonce
 	}
 	b, _ := json.Marshal(map[string]any{
 		"model":  "flux",
@@ -260,20 +287,19 @@ func appendJSONL(path string, res armResult) error {
 
 // --- compare mode -----------------------------------------------------------
 
-// printCompare reads the JSONL, keeps the LAST row per (tail, arm), and prints
-// one arms table + verdict per tail fraction. The verdict is read mechanically
-// from the D28 thresholds.
-func printCompare(path, metric string, exceedMs float64) error {
+type rowKey struct {
+	tail float64
+	arm  string
+}
+
+// loadRows reads the JSONL and keeps the LAST row per (tail, arm).
+func loadRows(path string) (map[rowKey]armResult, []float64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer f.Close()
-	type key struct {
-		tail float64
-		arm  string
-	}
-	rows := map[key]armResult{}
+	rows := map[rowKey]armResult{}
 	var tails []float64
 	seenTail := map[float64]bool{}
 	sc := bufio.NewScanner(f)
@@ -285,18 +311,30 @@ func printCompare(path, metric string, exceedMs float64) error {
 		}
 		var r armResult
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			return err
+			return nil, nil, err
 		}
-		rows[key{r.Tail, r.Arm}] = r
+		rows[rowKey{r.Tail, r.Arm}] = r
 		if !seenTail[r.Tail] {
 			seenTail[r.Tail] = true
 			tails = append(tails, r.Tail)
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return err
+		return nil, nil, err
 	}
 	sort.Float64s(tails)
+	return rows, tails, nil
+}
+
+// printCompare keeps the LAST row per (tail, arm) and prints one arms table +
+// verdict per tail fraction. The verdict is read mechanically from the D28
+// thresholds.
+func printCompare(path, metric string, exceedMs float64) error {
+	rows, tails, err := loadRows(path)
+	if err != nil {
+		return err
+	}
+	key := func(tf float64, arm string) rowKey { return rowKey{tf, arm} }
 
 	armOrder := []string{"off", "default", "skipwarm", "static"}
 	exceedance := metric == "exceedance"
@@ -308,11 +346,11 @@ func printCompare(path, metric string, exceedMs float64) error {
 		fmt.Println("RUN 1: thresholds (unchanged) — p99↓≥25% AND bootstrap-95%-CI-lower>0 AND p50 regression≤5% AND extra-request-rate≤budget AND wasted-input≤10%")
 	}
 	for _, tf := range tails {
-		off, haveOff := rows[key{tf, "off"}]
+		off, haveOff := rows[key(tf, "off")]
 		fmt.Printf("\n=== tail = %.0f%% ===\n", tf*100)
 		fmt.Printf("%-9s %6s %8s %8s %8s %9s %10s %9s\n", "arm", "n", "p50ms", "p95ms", "p99ms", "hedged%", "cancelp99", "errors")
 		for _, a := range armOrder {
-			r, ok := rows[key{tf, a}]
+			r, ok := rows[key(tf, a)]
 			if !ok {
 				continue
 			}
@@ -326,7 +364,7 @@ func printCompare(path, metric string, exceedMs float64) error {
 			if a == "off" {
 				continue
 			}
-			r, ok := rows[key{tf, a}]
+			r, ok := rows[key(tf, a)]
 			if !ok {
 				continue
 			}
@@ -420,6 +458,120 @@ func printExceedanceVerdict(off, r armResult, exceedMs float64) {
 		eOff*100, offLo*100, offHi*100, r.Arm, eR*100, rLo*100, rHi*100, pass(cHalf), pass(cNonOverlap))
 	fmt.Printf("      p50 reg=%.1f%% [%s]  extra-req=%.1f%% vs budget %.1f%% [%s]  wasted-input(PROXY)=%.1f%% [%s]\n",
 		p50Reg*100, pass(cP50), r.HedgedRate*100, r.Budget*100, pass(cBudget), wasted*100, pass(cWaste))
+}
+
+// printPairedAnalysis is the CRN payoff (EXPLORATORY — no accept/reject): because
+// every arm saw the same injected tail/jitter per nonce, off and each arm can be
+// compared request-by-request. It reports McNemar on the exceedance indicator and
+// a PAIRED bootstrap for the p99 drop, alongside the unpaired bootstrap, so the
+// variance reduction from pairing is visible.
+func printPairedAnalysis(path string, exceedMs float64) error {
+	rows, tails, err := loadRows(path)
+	if err != nil {
+		return err
+	}
+	fmt.Println("D28 hedge — CRN PAIRED analysis (EXPLORATORY, no verdicts)")
+	fmt.Printf("exceedance indicator = TTFT > %.0f ms; McNemar on discordant pairs; paired vs unpaired bootstrap p99-drop CI\n", exceedMs)
+	for _, tf := range tails {
+		off, ok := rows[rowKey{tf, "off"}]
+		fmt.Printf("\n=== tail = %.0f%% ===\n", tf*100)
+		if !ok || len(off.Paired) == 0 {
+			fmt.Println("(no off baseline with paired samples — skipping)")
+			continue
+		}
+		for _, a := range []string{"default", "skipwarm", "static"} {
+			r, ok := rows[rowKey{tf, a}]
+			if !ok || len(r.Paired) == 0 {
+				continue
+			}
+			offA, armA := pairedArrays(off, r)
+			if len(offA) == 0 {
+				fmt.Printf("  %-9s (no common nonces)\n", a)
+				continue
+			}
+			// McNemar on the exceedance indicator.
+			b, c := 0, 0 // b: off slow & arm fast (improvement); c: off fast & arm slow (regression)
+			for i := range offA {
+				os, as := offA[i] > exceedMs, armA[i] > exceedMs
+				switch {
+				case os && !as:
+					b++
+				case !os && as:
+					c++
+				}
+			}
+			chi2, p := 0.0, 1.0
+			if b+c > 0 {
+				chi2 = math.Pow(math.Abs(float64(b-c))-1, 2) / float64(b+c) // continuity-corrected
+				p = math.Erfc(math.Sqrt(chi2 / 2))                          // χ²₁ survival
+			}
+			net := float64(b-c) / float64(len(offA))
+			// Paired vs unpaired bootstrap p99-drop CI.
+			plo, phi := pairedBootstrapP99DropCI(offA, armA, 2000)
+			ulo, uhi := bootstrapP99DropCI(sortedCopy(offA), sortedCopy(armA), 2000)
+			pw, uw := phi-plo, uhi-ulo
+			redux := 0.0
+			if pw > 0 {
+				redux = uw / pw
+			}
+			fmt.Printf("  %-9s (paired n=%d common)\n", a, len(offA))
+			fmt.Printf("      exceedance McNemar: off-slow/arm-fast b=%d, off-fast/arm-slow c=%d, χ²=%.1f, p=%.4g, net improvement=%.1f%%\n",
+				b, c, chi2, p, net*100)
+			fmt.Printf("      p99 drop: paired CI95=[%.1f%%,%.1f%%] (w=%.1f) · unpaired CI95=[%.1f%%,%.1f%%] (w=%.1f) → variance reduction ×%.2f\n",
+				plo*100, phi*100, pw*100, ulo*100, uhi*100, uw*100, redux)
+		}
+	}
+	fmt.Println("\n(EXPLORATORY: Part-B tuning, seeds 1–2 only, no ACCEPT/REJECT — the verdict waits for a pre-registered Run 3 on an unseen seed.)")
+	return nil
+}
+
+// pairedArrays returns off and arm TTFTs aligned over their common nonces, in a
+// deterministic (nonce-sorted) order so the bootstrap is reproducible.
+func pairedArrays(off, arm armResult) (offA, armA []float64) {
+	nonces := make([]string, 0, len(off.Paired))
+	for nonce := range off.Paired {
+		if _, ok := arm.Paired[nonce]; ok {
+			nonces = append(nonces, nonce)
+		}
+	}
+	sort.Strings(nonces)
+	for _, nonce := range nonces {
+		offA = append(offA, off.Paired[nonce])
+		armA = append(armA, arm.Paired[nonce])
+	}
+	return
+}
+
+// pairedBootstrapP99DropCI resamples request INDICES (the same index into off and
+// arm each draw) so the pairing is preserved — the common-random-numbers payoff.
+func pairedBootstrapP99DropCI(offA, armA []float64, iters int) (lo, hi float64) {
+	n := len(offA)
+	if n == 0 {
+		return 0, 0
+	}
+	rng := rand.New(rand.NewSource(1))
+	drops := make([]float64, iters)
+	bo, ba := make([]float64, n), make([]float64, n)
+	for it := 0; it < iters; it++ {
+		for i := 0; i < n; i++ {
+			idx := rng.Intn(n)
+			bo[i], ba[i] = offA[idx], armA[idx] // SAME idx → paired resample
+		}
+		so, sa := sortedCopy(bo), sortedCopy(ba)
+		o99 := pctl(so, 99)
+		if o99 == 0 {
+			continue
+		}
+		drops[it] = (o99 - pctl(sa, 99)) / o99
+	}
+	sort.Float64s(drops)
+	return pctl(drops, 2.5), pctl(drops, 97.5)
+}
+
+func sortedCopy(xs []float64) []float64 {
+	s := append([]float64(nil), xs...)
+	sort.Float64s(s)
+	return s
 }
 
 func pass(ok bool) string {

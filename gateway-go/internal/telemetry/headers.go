@@ -28,8 +28,9 @@ const (
 	HdrOffloadedBytes = "X-Flux-Offloaded-Bytes" // total tool-output bytes replaced by refs
 	HdrDerefHops      = "X-Flux-Deref-Hops"      // gateway deref/search loop hops (non-stream; stream reports it as an SSE comment)
 	HdrTraceID        = "X-Flux-Trace-Id"
-	HdrHedged         = "X-Flux-Hedged"       // "1" when this route raced a hedge request (D28)
-	HdrHedgeWinner    = "X-Flux-Hedge-Winner" // provider whose first byte won the race (set only when hedged)
+	HdrHedged         = "X-Flux-Hedged"        // "1" when this route raced a hedge request (D28)
+	HdrHedgeWinner    = "X-Flux-Hedge-Winner"  // provider whose first byte won the race (set only when hedged)
+	HdrRequestNonce   = "X-Flux-Request-Nonce" // request: a per-logical-request id for common-random-numbers chaos (D28 sweep); identical across arms ⇒ same injected tail/jitter
 
 	// Per-component prepare() timings, echoed only when the server is configured
 	// for it (FLUX_DEBUG_TIMING) AND the request carries HdrDebugTiming: "1". They
@@ -44,6 +45,27 @@ const (
 	HdrTCompileMs  = "X-Flux-T-Compile-Ms"   // context compiler
 	HdrTPrepMs     = "X-Flux-T-Prep-Ms"      // whole prepare() pipeline (sel + offload + compile + glue)
 )
+
+// requestNonceKey carries the HdrRequestNonce value down the request context so
+// the chaos decorator can derive a deterministic (common-random-numbers) fault
+// decision from it, independent of call order or concurrency. It lives here (a
+// leaf package) so httpapi can set it and chaos can read it without a new import
+// edge between them.
+type requestNonceKey struct{}
+
+// WithRequestNonce returns ctx carrying a per-request nonce (empty is a no-op).
+func WithRequestNonce(ctx context.Context, nonce string) context.Context {
+	if nonce == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, requestNonceKey{}, nonce)
+}
+
+// RequestNonceFrom returns the request nonce and whether one was set.
+func RequestNonceFrom(ctx context.Context) (string, bool) {
+	s, ok := ctx.Value(requestNonceKey{}).(string)
+	return s, ok && s != ""
+}
 
 // TraceIDFromContext returns the active span's trace ID as hex, or "" if there
 // is no sampled span (e.g. no-op provider). flux-bench stores this per row so
