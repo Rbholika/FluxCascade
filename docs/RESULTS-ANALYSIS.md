@@ -95,8 +95,13 @@ filtered by the task's role mask), not the full 258.
 | first (195df47) | real-free-tier per_task — revised after run | 0.20 | [0.04, 0.62] | 5 | 1 (cap_truncated) |
 | re-run (d5cf2cf) | real-free-tier per_task | 0.33 | [0.10, 0.70] | 6 | 0 |
 
-The re-run completed **2 of 6** (`check_commit`, `offload_logs`) vs 1 of 6 first run
-— temp-0.8 sampling variance at N=6, directional either way. No exclusions this run:
+The re-run completed **2 of 6** (`check_commit`, `offload_logs`) vs 1 of 6 first run.
+The extra completion is `offload_logs`, whose strict `answer_contains "p95"` missed in
+the first run (noted below) — so the rise is attributable to the `answer_variants`
+equivalence (rule (c), p95 ↔ "95th percentile") being **active this run but not in the
+195df47 first run**, and/or to temp-0.8 sampling variance at N=6. The two are **not
+distinguishable** from the stored rows: these d5cf2cf rows predate the `final_answer`
+field, so we cannot see which surface form the model wrote. No causal claim. No exclusions this run:
 `find_pr_for_file` emitted 960 output tokens (under the 1024 cap, so no
 cap-truncation), and there was no empty-body row. The gateway and retrieval did
 their job: tool **selection** was correct on ≥3 of 6 tasks (F1 = 1.0) in both runs —
@@ -113,7 +118,11 @@ miss; the headline points (from the first run, where the cap hit occurred):
   "INC-42"). A formatting-variant equivalence list now covers those surface forms
   (config/equivalences.yaml, listed in STEP-17.md); it is D20-safe (no LLM judge)
   and takes effect on the next run — it changes **no** published number here,
-  because the stored rows keep no answer text to re-score.
+  because the stored rows keep no answer text to re-score. (In the d5cf2cf re-run
+  the list **was** active, and is the likely reason `offload_logs` flips to a pass;
+  see the re-run note above. From that same STEP-17 agent change, every new row now
+  records `final_answer` + a per-assertion pass/fail list, so future runs are
+  re-scorable and a variance-vs-equivalence flip becomes distinguishable.)
 - The remaining misses (`post_deploy_note` no tool call, `triage_5xx` chose
   distractor tools) are genuine model selection/behaviour misses, kept in both.
 

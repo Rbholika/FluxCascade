@@ -176,8 +176,39 @@ the re-run; the first-run files stay as the first run.
 - **Numbers.** M2 central values unchanged (full_catalog F1 0.167 / 1-of-6; per_task
   0.467 / 2-of-6); token reduction ~21× (32,177 / 1,523). No pre-registered/revised
   split this run — no empty-body row and no cap hit (`find_pr_for_file` out=960 < 1024).
-  M6 rose to **2/6** [0.10, 0.70] (`check_commit` + `offload_logs`) from 1/6 — temp-0.8
-  sampling variance at N=6, directional.
+  M6 rose to **2/6** [0.10, 0.70] (`check_commit` + `offload_logs`) from 1/6. The extra
+  pass is `offload_logs`, whose strict `answer_contains "p95"` missed in the first run,
+  so the rise is attributable to the `answer_variants` match (rule (c), p95 ↔ "95th
+  percentile") being active this run but not in the 195df47 first run, and/or to
+  sampling variance at N=6 — **not distinguishable** from the stored rows (they predate
+  the `final_answer` field). No causal claim.
+
+## Agent-side thought-signature fix (2027-01-01, follow-on)
+The gateway carried `extra_content` (prior commit) but the reference agent dropped
+it when rebuilding the assistant message — so the signature never reached the
+follow-up request and Gemini completion stayed 0. Fixed on the agent side:
+
+- **Preserve + re-emit.** `agent/client.py` `ToolCall` now keeps `extra_content` from
+  the gateway response; `agent/loop.py` re-emits it verbatim on the replayed
+  assistant `tool_call` (helper `_tool_call_wire`, omitting the key when the provider
+  sent none). Opaque — never parsed. Only the tool_call-level field (what Gemini
+  requires); message-level `extra_content` seen on text replies is not added unless a
+  test shows it is needed.
+- **Whole-chain proof (mock, $0, no real quota).** The mock upstream gained a
+  Gemini-3-like mode `FLUX_MOCK_REQUIRE_SIGNATURE=1`: it attaches an opaque
+  `extra_content` to every tool call and **400s a follow-up whose assistant tool_call
+  drops it** (`mock.MockThoughtSignature`, message copied from Gemini's real 400). Tests:
+  `httpapi/signature_e2e_test.go` drives the real gateway (non-streamed, deref loop) →
+  live `openaicompat` provider → live mock through both turns; turn 2 **succeeds** when
+  the signature is echoed and surfaces the upstream **400** (not 503) when it is
+  dropped. `mock/signature_test.go` pins the mock mode in isolation;
+  `tests/test_agent.py` proves the agent echoes it (and omits it when absent).
+  The `agent→gateway→mock` e2e with the live Python agent still needs the full stack
+  (redis+retrieval for `/readyz`) so it stays skip-gated like the existing one.
+- **Auditability.** Every result row now carries `final_answer` and
+  `assertion_results` (per-assertion `{assertion, passed}`), synthetic data only — so a
+  future run's pass/fail is re-scorable and a variance-vs-equivalence flip (see M6
+  above) becomes distinguishable.
 
 ## Re-run plan (dry-run only)
 The scoring rules (a/b/c) and the 4xx-surfacing fix are already in the code, so a
