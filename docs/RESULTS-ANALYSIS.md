@@ -326,7 +326,7 @@ on for real providers waits on a later ADR (quota, D28) and a real-tail measurem
 
 ## What the numbers do and don't support
 
-- **Support:** RAG tool-selection reduces prompt tokens ~21× and points to better
+- **Support:** RAG tool-selection reduces prompt tokens **14.3× per turn** (headline; 17.7× per task) on the first full-run M2 (`786ac4b`) and points to better
   selection F1 on a real model (directional, intervals overlap); a cold failover
   carries a measurable (~1.2 s) prompt-cache rebuild tax; the resilience router
   completes chaos-429 runs the no-router baseline cannot (Table D, mock).
