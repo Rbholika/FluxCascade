@@ -125,14 +125,25 @@ current turn, the request will fail with a 400 error."* Our gateway drops it on 
 assistant tool-call message, which matches the observed failure. The OpenAI-compat
 page ([ai.google.dev/gemini-api/docs/openai](https://ai.google.dev/gemini-api/docs/openai))
 says Gemini 3 *"supports OpenAI compatibility for thought signatures in chat
-completion APIs"* but **does not name the OpenAI-format field**, and shows only
-native-format (`thoughtSignature` on a `functionCall` part) examples. Per CLAUDE.md
-rule 2 (never invent an external API field) the passthrough is **not** implemented
-yet: the repro script prints turn 1's assistant-message / `tool_calls` keys to
-reveal the real field, and once observed the fix is to carry that field through
-`canonical → openaicompat` on the assistant tool-call message as an opaque,
-provider-scoped passthrough, with a golden test (response-with-signature → next
-request echoes it). Tracked, not guessed.
+completion APIs"* but **does not name the OpenAI-format field**. Rather than guess
+(CLAUDE.md rule 2), the repro script was run against Gemini and **revealed the exact
+field**: the signature rides on each `tool_calls[i].extra_content` as
+`{"google":{"thought_signature":"…"}}`, and echoing the assistant tool-call message
+verbatim on turn 2 makes the follow-up **succeed (HTTP 200)**.
+
+**Passthrough (implemented).** `canonical.ToolCall` gained an opaque
+`Extra json.RawMessage`; the OpenAI transpiler carries `extra_content` verbatim in
+both directions — decode response (streamed `tool_calls[].extra_content` →
+`ToolCall.Extra`) and encode request (assistant `ToolCall.Extra` →
+`tool_calls[].extra_content`) — so a signature survives a deref/search round-trip
+and is echoed on the next upstream call. The gateway never parses it (provider-
+scoped, opaque). Tests: a golden (`TestThoughtSignaturePassthrough`: signature
+survives decode→encode→decode) and the repro as a mock test
+(`TestThoughtSignatureEchoedOnFollowup`: mock upstream returns a signature on turn 1,
+turn 2's request echoes it to the upstream). **Remaining for the end-to-end re-run:**
+the reference agent (`evals/agent`) rebuilds the assistant message from its parsed
+`ChatResult` and currently drops `extra_content`; it must preserve and re-send it
+for a real Gemini multi-turn run to benefit (follow-up, not in this commit).
 
 **c) 4xx must reach the client as 4xx (fixed).** The root cause of the *`503`* label
 was the gateway, not the model: `openaicompat` discarded the upstream body and the

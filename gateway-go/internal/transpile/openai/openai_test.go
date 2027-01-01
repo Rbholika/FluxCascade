@@ -3,6 +3,7 @@ package openai
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"testing"
@@ -122,6 +123,94 @@ func TestRequestRoundTrip(t *testing.T) {
 	if len(got.Messages) != 2 || got.Messages[0].Text() != "hi" || got.Messages[1].Text() != "hello" {
 		t.Errorf("messages round-trip wrong: %+v", got.Messages)
 	}
+}
+
+// TestThoughtSignaturePassthrough is the golden for the Gemini thought-signature
+// carry (STEP-17): a tool call that arrives with an opaque `extra_content` object
+// must survive BOTH transpile directions unchanged, so a signature returned on one
+// turn is echoed on the next request. The field shape is exactly what the repro
+// observed (evals/scripts/gemini_multiturn_repro.py): a Gemini-scoped object we
+// never parse. We assert the bytes are carried verbatim.
+func TestThoughtSignaturePassthrough(t *testing.T) {
+	const sig = `{"google":{"thought_signature":"EqQBCqEBAVjVB3v6"}}`
+
+	// 1. Response: a streamed tool call carrying extra_content decodes into a
+	//    canonical tool call whose Extra holds the object verbatim.
+	chunk := `data: {"id":"x","object":"chat.completion.chunk","model":"g","choices":` +
+		`[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function",` +
+		`"function":{"name":"get_commit","arguments":"{\"sha\":\"abc\"}"},"extra_content":` + sig +
+		`}]},"finish_reason":"tool_calls"}]}` + "\n\n" + "data: [DONE]\n\n"
+	es := DecodeStream(io.NopCloser(bytes.NewReader([]byte(chunk))))
+	defer es.Close()
+	var call *canonical.ToolCall
+	for {
+		ev, err := es.Next(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type == canonical.EventToolCall {
+			call = ev.ToolCall
+		}
+	}
+	if call == nil {
+		t.Fatal("no tool_call decoded")
+	}
+	if !jsonEqual(t, call.Extra, sig) {
+		t.Fatalf("decoded Extra = %s, want %s", call.Extra, sig)
+	}
+
+	// 2. Request: a canonical assistant tool-call message carrying that Extra
+	//    re-encodes with extra_content echoed verbatim on the tool_call.
+	req := &canonical.Request{Messages: []canonical.Message{
+		{Role: canonical.RoleUser, Parts: []canonical.Part{{Type: canonical.PartText, Text: "hi"}}},
+		{Role: canonical.RoleAssistant, Parts: []canonical.Part{{Type: canonical.PartToolCall, ToolCall: call}}},
+		{Role: canonical.RoleTool, Parts: []canonical.Part{{Type: canonical.PartToolResult,
+			ToolResult: &canonical.ToolResult{CallID: "call_1", Content: `{"author":"alice"}`}}}},
+	}}
+	body, err := EncodeRequest(req, "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body, []byte(`"extra_content":`)) ||
+		!bytes.Contains(body, []byte(`"thought_signature":"EqQBCqEBAVjVB3v6"`)) {
+		t.Fatalf("encoded request did not echo the signature:\n%s", body)
+	}
+
+	// 3. Request decode recovers the same Extra (full request round-trip).
+	got, err := DecodeRequest(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var echoed *canonical.ToolCall
+	for _, m := range got.Messages {
+		for _, p := range m.Parts {
+			if p.Type == canonical.PartToolCall {
+				echoed = p.ToolCall
+			}
+		}
+	}
+	if echoed == nil || !jsonEqual(t, echoed.Extra, sig) {
+		t.Fatalf("request round-trip lost the signature: %+v", echoed)
+	}
+}
+
+// jsonEqual reports whether raw and want are the same JSON value (key order and
+// whitespace ignored) — the passthrough must preserve the value, not the bytes.
+func jsonEqual(t *testing.T, raw json.RawMessage, want string) bool {
+	t.Helper()
+	var a, b any
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return false
+	}
+	if err := json.Unmarshal([]byte(want), &b); err != nil {
+		t.Fatalf("bad want json: %v", err)
+	}
+	ab, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return bytes.Equal(ab, bb)
 }
 
 func TestDecodeRequestArrayContent(t *testing.T) {

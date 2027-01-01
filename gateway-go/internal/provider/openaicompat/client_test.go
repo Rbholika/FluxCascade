@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,80 @@ func drain(t *testing.T, es provider.EventStream) (text string, sawDone bool) {
 		case canonical.EventDone:
 			sawDone = true
 		}
+	}
+}
+
+// TestThoughtSignatureEchoedOnFollowup is the repro (evals/scripts/
+// gemini_multiturn_repro.py) as a mock test: a Gemini-like upstream returns a tool
+// call carrying `extra_content` (the thought signature) on turn 1; the client
+// decodes it onto the canonical tool call; we build turn 2 by echoing that tool
+// call + a tool result; and we assert the signature reaches the upstream verbatim
+// on turn 2 — the exact behaviour Gemini 3 requires (else a 4xx). Mirrors the real
+// run where dropping it produced "gemini:rejected".
+func TestThoughtSignatureEchoedOnFollowup(t *testing.T) {
+	const sig = `{"google":{"thought_signature":"EqQBsig123"}}`
+	var turn2Body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(string(body), "thought_signature") {
+			// Turn 2: the request echoed the signature. Record it and answer.
+			turn2Body = string(body)
+			_, _ = io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}`+"\n\n")
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			return
+		}
+		// Turn 1: return a tool call carrying the signature in extra_content.
+		_, _ = io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,`+
+			`"id":"call_1","type":"function","function":{"name":"get_commit","arguments":"{\"sha\":\"abc\"}"},`+
+			`"extra_content":`+sig+`}]},"finish_reason":"tool_calls"}]}`+"\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	c := New("gemini", srv.URL, "m", "", srv.Client())
+
+	// Turn 1: get the tool call + its signature.
+	es, err := c.Stream(context.Background(), userReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var call *canonical.ToolCall
+	for {
+		ev, err := es.Next(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type == canonical.EventToolCall {
+			c := *ev.ToolCall
+			call = &c
+		}
+	}
+	_ = es.Close()
+	if call == nil || len(call.Extra) == 0 {
+		t.Fatalf("turn 1 did not carry a signature: %+v", call)
+	}
+
+	// Turn 2: echo the assistant tool call (with its signature) + the tool result.
+	req2 := &canonical.Request{Messages: []canonical.Message{
+		{Role: canonical.RoleUser, Parts: []canonical.Part{{Type: canonical.PartText, Text: "hi"}}},
+		{Role: canonical.RoleAssistant, Parts: []canonical.Part{{Type: canonical.PartToolCall, ToolCall: call}}},
+		{Role: canonical.RoleTool, Parts: []canonical.Part{{Type: canonical.PartToolResult,
+			ToolResult: &canonical.ToolResult{CallID: call.ID, Content: `{"author":"alice"}`}}}},
+	}}
+	es2, err := c.Stream(context.Background(), req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, done := drain(t, es2)
+	if !strings.Contains(turn2Body, "thought_signature") {
+		t.Fatalf("turn 2 request did NOT echo the signature to the upstream:\n%s", turn2Body)
+	}
+	if text != "done" || !done {
+		t.Errorf("turn 2 response = %q done=%v, want \"done\" true", text, done)
 	}
 }
 

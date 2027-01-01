@@ -167,7 +167,8 @@ func (s *Server) serveWithLoop(r *http.Request, w http.ResponseWriter, pr *prepR
 		for _, tc := range res.ClientToolCalls {
 			msg.ToolCalls = append(msg.ToolCalls, openai.ToolCallWire{
 				ID: tc.ID, Type: "function",
-				Function: openai.ToolCallFunction{Name: tc.Name, Arguments: string(tc.Arguments)},
+				Function:     openai.ToolCallFunction{Name: tc.Name, Arguments: string(tc.Arguments)},
+				ExtraContent: tc.Extra, // carry the provider signature to the client (non-streamed)
 			})
 		}
 	}

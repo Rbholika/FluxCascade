@@ -45,6 +45,7 @@ type stream struct {
 type toolAccum struct {
 	id, name string
 	args     strings.Builder
+	extra    json.RawMessage // opaque provider extension (extra_content), first non-empty kept
 }
 
 // Next returns the next canonical event, or io.EOF at the end. It honors ctx
@@ -133,6 +134,9 @@ func (s *stream) accumulate(tc ToolCallDelta) {
 	if tc.Function.Name != "" {
 		a.name = tc.Function.Name
 	}
+	if len(tc.ExtraContent) > 0 && a.extra == nil {
+		a.extra = tc.ExtraContent // carry the provider signature through (opaque)
+	}
 	a.args.WriteString(tc.Function.Arguments)
 }
 
@@ -149,7 +153,7 @@ func (s *stream) flush() {
 			args = "{}" // a no-argument call still has a valid JSON object
 		}
 		s.ready = append(s.ready, canonical.Event{Type: canonical.EventToolCall, ToolCall: &canonical.ToolCall{
-			ID: a.id, OrigID: a.id, Name: a.name, Arguments: json.RawMessage(args),
+			ID: a.id, OrigID: a.id, Name: a.name, Arguments: json.RawMessage(args), Extra: a.extra,
 		}})
 	}
 	s.pending = nil
@@ -200,7 +204,8 @@ func EncodeEvent(ev canonical.Event, id, model string) ([]byte, error) {
 			ID: id, Object: "chat.completion.chunk", Model: model,
 			Choices: []ChunkChoice{{Index: 0, Delta: Delta{ToolCalls: []ToolCallDelta{{
 				Index: 0, ID: tc.ID, Type: "function",
-				Function: ToolCallFunction{Name: tc.Name, Arguments: string(tc.Arguments)},
+				Function:     ToolCallFunction{Name: tc.Name, Arguments: string(tc.Arguments)},
+				ExtraContent: tc.Extra, // re-emit the provider signature to the client
 			}}}}},
 		})
 	case canonical.EventError:

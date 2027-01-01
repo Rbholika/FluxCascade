@@ -42,6 +42,14 @@ type ToolCall struct {
 	OrigID    string
 	Name      string
 	Arguments json.RawMessage // a JSON object
+	// Extra is an OPAQUE, provider-scoped passthrough carried verbatim on this tool
+	// call: the OpenAI-format `extra_content` object (e.g. Gemini 3's
+	// {"google":{"thought_signature":"..."}}, which Gemini REQUIRES echoed on the
+	// follow-up turn or it returns a 4xx — ai.google.dev/gemini-api/docs/openai +
+	// /thought-signatures). The gateway never parses it: it decodes it off the
+	// response and re-emits it unchanged on the next request, so a signature
+	// survives a deref/search round-trip. nil when the provider sends none.
+	Extra json.RawMessage
 }
 
 // ToolResult is the output of a tool call. After offloading, Content may be a
@@ -191,6 +199,7 @@ func (r *Request) Clone() *Request {
 					if p.ToolCall != nil {
 						tc := *p.ToolCall
 						tc.Arguments = cloneRaw(p.ToolCall.Arguments)
+						tc.Extra = cloneRaw(p.ToolCall.Extra)
 						np.ToolCall = &tc
 					}
 					if p.ToolResult != nil {

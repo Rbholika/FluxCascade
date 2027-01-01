@@ -43,7 +43,8 @@ func EncodeRequest(req *canonical.Request, model string) ([]byte, error) {
 				if p.Type == canonical.PartToolCall && p.ToolCall != nil {
 					msg.ToolCalls = append(msg.ToolCalls, ToolCallWire{
 						ID: p.ToolCall.ID, Type: "function",
-						Function: ToolCallFunction{Name: p.ToolCall.Name, Arguments: string(p.ToolCall.Arguments)},
+						Function:     ToolCallFunction{Name: p.ToolCall.Name, Arguments: string(p.ToolCall.Arguments)},
+						ExtraContent: p.ToolCall.Extra, // echo the provider signature verbatim
 					})
 				}
 			}
@@ -87,6 +88,7 @@ func DecodeRequest(body []byte) (*canonical.Request, error) {
 					Name      string `json:"name"`
 					Arguments string `json:"arguments"`
 				} `json:"function"`
+				ExtraContent json.RawMessage `json:"extra_content"`
 			} `json:"tool_calls"`
 		} `json:"messages"`
 		Tools []struct {
@@ -151,6 +153,7 @@ func DecodeRequest(body []byte) (*canonical.Request, error) {
 			for _, tc := range m.ToolCalls {
 				parts = append(parts, canonical.Part{Type: canonical.PartToolCall, ToolCall: &canonical.ToolCall{
 					ID: tc.ID, OrigID: tc.ID, Name: tc.Function.Name, Arguments: json.RawMessage(tc.Function.Arguments),
+					Extra: tc.ExtraContent, // opaque provider signature, carried through
 				}})
 			}
 			req.Messages = append(req.Messages, canonical.Message{Role: canonical.RoleAssistant, Parts: parts})

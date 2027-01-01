@@ -48,10 +48,14 @@ type ChatMessage struct {
 }
 
 // ToolCallWire is a non-streamed assistant tool call: arguments is a JSON string.
+// ExtraContent is an opaque provider extension (OpenAI `extra_content`) passed
+// through verbatim — e.g. Gemini 3's {"google":{"thought_signature":...}}, which
+// must be echoed back on the follow-up turn (VERIFY: ai.google.dev/gemini-api/docs/openai).
 type ToolCallWire struct {
-	ID       string           `json:"id"`
-	Type     string           `json:"type"`
-	Function ToolCallFunction `json:"function"`
+	ID           string           `json:"id"`
+	Type         string           `json:"type"`
+	Function     ToolCallFunction `json:"function"`
+	ExtraContent json.RawMessage  `json:"extra_content,omitempty"`
 }
 
 // ToolCallFunction.Arguments is a JSON-encoded string, per the OpenAI format.
@@ -61,12 +65,14 @@ type ToolCallFunction struct {
 }
 
 // ToolCallDelta is a streamed tool-call fragment. The mock emits a complete call
-// in one chunk; accumulating fragments across chunks is STEP-12.
+// in one chunk; accumulating fragments across chunks is STEP-12. ExtraContent is
+// the opaque provider extension (see ToolCallWire) as it rides on a streamed call.
 type ToolCallDelta struct {
-	Index    int              `json:"index"`
-	ID       string           `json:"id,omitempty"`
-	Type     string           `json:"type,omitempty"`
-	Function ToolCallFunction `json:"function"`
+	Index        int              `json:"index"`
+	ID           string           `json:"id,omitempty"`
+	Type         string           `json:"type,omitempty"`
+	Function     ToolCallFunction `json:"function"`
+	ExtraContent json.RawMessage  `json:"extra_content,omitempty"`
 }
 
 // StreamOptions.IncludeUsage asks for a final usage-bearing chunk.
