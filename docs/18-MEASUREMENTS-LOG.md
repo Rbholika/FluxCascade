@@ -55,15 +55,22 @@ gateway overhead. Mock only, $0. The run **aborts / is flagged SATURATED** (and 
 non-zero) if the host can't keep the send schedule (send-lag p99 over one interval) or
 hits the in-flight cap, so a CPU-pegged laptop is never recorded as a clean number.
 `passthrough` sends the whole catalog upstream; `per_task` opens one task (one-time
-selection excluded) and sends the shrunk set per turn. **These are not yet run — fill
-from a `make loadgen` run; do not estimate.**
+selection excluded) and sends the shrunk set per turn. Values below are p50/p95/p99 ms of
+the gateway−mock difference, measured 2027-01-01 on the machine in the last column. All
+four runs: **0 errors, not saturated**; mock-direct baseline p50 ≈ 0.52 ms across runs;
+gateway absolute p50 ≈ 1.3 ms (passthrough) / 3.2 ms (per_task).
 
 | Date | Metric (added latency = gateway − mock-direct) | p50 | p95 | p99 | rps | N | Label | Machine |
 |---|---|---|---|---|---|---|---|---|
-| TBD | gateway overhead — passthrough | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 25 | TBD | local mock, laptop | TBD (loadgen) |
-| TBD | gateway overhead — passthrough | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 50 | TBD | local mock, laptop | TBD (loadgen) |
-| TBD | gateway overhead — per_task | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 25 | TBD | local mock, laptop | TBD (loadgen) |
-| TBD | gateway overhead — per_task | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 50 | TBD | local mock, laptop | TBD (loadgen) |
+| 2027-01-01 | gateway overhead — passthrough | 0.81 | 1.23 | 1.33 | 25 | 1500 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — passthrough | 0.77 | 1.10 | 1.35 | 50 | 3000 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — per_task | 2.72 | 3.50 | 3.95 | 25 | 1500 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — per_task | 2.62 | 3.09 | 3.64 | 50 | 3000 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+
+per_task's extra ~1.9 ms over passthrough is the per-turn cached tool-set lookup (Redis)
++ tool-set shrink; passthrough just compiles + forwards the catalog. Overhead is flat
+from 25→50 req/s (no queueing at these rates on this laptop). Mock only, so upstream TTFT
+is ~0 by construction; this isolates gateway work, not provider time.
 
 ## Gemini implicit prompt caching (OpenAI-compat, observed)
 
