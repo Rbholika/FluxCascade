@@ -380,3 +380,31 @@ def test_max_tokens_and_nonce_reach_upstream_both_wires(tmp_path):
         # so the tools field is present regardless.)
         assert 0 <= raw.find(f"[session {nonce}") < raw.find('"tools"'), \
             f"{wire}: nonce does not precede the tools field in the forwarded body"
+
+
+@pytest.mark.skipif(not (_retrieval_up() and os.getenv("FLUX_BENCH_IT") == "1"),
+                    reason="needs retrieval up + FLUX_BENCH_IT=1 (builds Go, starts gateway)")
+def test_temperature_reaches_upstream_both_wires(tmp_path):
+    """temperature=0 (what real runs send) is forwarded to the provider on BOTH the
+    OpenAI and Anthropic wires (Phase 2b). 0.0 is a real value — `is not None` in the
+    client ensures it isn't dropped as falsy."""
+    from fluxbench.agent.client import GatewayClient
+    from fluxbench.stack import GatewayStack, MockServer
+
+    probe_tool = {"type": "function",
+                  "function": {"name": "zzz_probe_tool", "description": "probe",
+                               "parameters": {"type": "object", "properties": {}}}}
+    wires = {
+        "openai": "name=mock-openai,wire=openai,url=http://127.0.0.1:8081,model=mock",
+        "anthropic": "name=mock-anthropic,wire=anthropic,url=http://127.0.0.1:8082,model=mock",
+    }
+    for wire, providers in wires.items():
+        cap = tmp_path / wire
+        env = {**scenarios.base_env(), "FLUX_PROVIDERS": providers}
+        with MockServer(scenarios.TASKS_DIR, capture_dir=cap), \
+                GatewayStack(env), GatewayClient("http://127.0.0.1:8080", "sk-sre") as c:
+            c.chat([{"role": "system", "content": "You are a test assistant."},
+                    {"role": "user", "content": "hi"}],
+                   [probe_tool], strategy="full_catalog", session_id="s-temp", temperature=0.0)
+        body = json.loads((cap / f"{wire}-last.json").read_text(encoding="utf-8"))
+        assert body.get("temperature") == 0, f"{wire}: temperature not forwarded: {body.get('temperature')}"

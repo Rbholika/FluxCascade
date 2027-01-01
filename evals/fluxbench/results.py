@@ -61,6 +61,7 @@ def result_row(run: TaskRun, *, scenario: str, cfg_hash: str, seed: int, sha: st
         "turns": run.turns,
         "input_tokens": run.input_tokens, "output_tokens": run.output_tokens,
         "cached_input_tokens": run.cached_input_tokens,
+        "temperature": run.temperature,  # sampling temp sent upstream (real runs pin 0)
         "list_price_usd": None,  # TBD until cited prices are pasted (V14)
         "latency_ms": {"p_turn": lat, "retrieval": {}},
         # Per-turn instrumentation aligned 1:1 with latency_ms.p_turn (STEP-21), so a

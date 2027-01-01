@@ -248,9 +248,12 @@ def run_real_agent(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
                 key = ROLE_KEYS[task.role]
                 for _ in range(scn.repeats):
                     with GatewayClient(BASE_URL, key, pacer=pacer) as client:
+                        # Real runs pin temperature=0 for determinism across conditions
+                        # (the gateway passes it through to the provider, VERIFY V7/V8).
                         run = run_task(client, task, strategy=cond.strategy, upstream=scn.provider,
                                        seed=scn.seed, max_tokens=mt, est_turn_tokens=est,
-                                       local_provider=scn.backup, local_ctx=local_ctx)
+                                       local_provider=scn.backup, local_ctx=local_ctx,
+                                       temperature=0.0)
                     rows.append(results.result_row(
                         run, scenario=scn.name, cfg_hash=cfg_hash, seed=scn.seed, sha=sha,
                         ts=ts, condition=cond.name, dirty=dirty, backup_cache=None,
@@ -315,7 +318,7 @@ def run_real_failover_tax(scn: Scenario, sha: str, ts: str, dirty: bool) -> Scen
                 [{"role": "system", "content": prefix + SYSTEM_PROMPT},
                  {"role": "user", "content": user_text}],
                 tools, strategy=scn.strategy, session_id=sid,
-                max_tokens=mt, est_tokens=est)
+                max_tokens=mt, est_tokens=est, temperature=0.0)  # real run: pin temp (V7/V8)
             return {"in": int(res.usage.get("prompt_tokens", 0) or 0),
                     "out": int(res.usage.get("completion_tokens", 0) or 0),
                     "ms": res.latency_ms, "provider": res.headers.get("provider", ""),
@@ -342,7 +345,7 @@ def run_real_failover_tax(scn: Scenario, sha: str, ts: str, dirty: bool) -> Scen
                 "seed": scn.seed, "upstream": scn.backup, "synthetic": True,
                 "item_id": task.id, "strategy": scn.strategy, "condition": f"failover_{cache_state}",
                 "turns": 1, "input_tokens": fo["in"], "output_tokens": fo["out"],
-                "cached_input_tokens": 0, "list_price_usd": None,
+                "cached_input_tokens": 0, "list_price_usd": None, "temperature": 0,
                 "latency_ms": {"p_turn": [fo["ms"]], "retrieval": {}},
                 "failover": {"happened": fo["failover"] != "0", "from": scn.provider,
                              "to": fo["provider"], "backup_cache": cache_state,

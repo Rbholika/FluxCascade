@@ -19,6 +19,8 @@ type ChatRequest struct {
 	ToolChoice    json.RawMessage `json:"tool_choice,omitempty"`
 	Stream        bool            `json:"stream,omitempty"`
 	MaxTokens     *int            `json:"max_tokens,omitempty"`
+	// Sampling temperature, carried through unchanged. VERIFY V7 (request body
+	// `temperature`): https://platform.openai.com/docs/api-reference/chat
 	Temperature   *float64        `json:"temperature,omitempty"`
 	StreamOptions *StreamOptions  `json:"stream_options,omitempty"`
 }

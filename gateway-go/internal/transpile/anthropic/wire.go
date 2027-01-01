@@ -23,6 +23,8 @@ type Request struct {
 	Tools       []Tool          `json:"tools,omitempty"`
 	ToolChoice  json.RawMessage `json:"tool_choice,omitempty"`
 	MaxTokens   int             `json:"max_tokens"` // required by the API
+	// Sampling temperature, carried through unchanged. VERIFY V8 (request body
+	// `temperature`): https://docs.claude.com/en/api/messages
 	Temperature *float64        `json:"temperature,omitempty"`
 	Stream      bool            `json:"stream,omitempty"`
 }

@@ -100,6 +100,7 @@ class TaskRun:
     # side-effect assertion (e.g. a slack post to the wrong channel) is auditable from
     # the row. Synthetic data only — never run against real user content.
     tool_calls_per_turn: list[list[dict]] = field(default_factory=list)
+    temperature: float | None = None  # sampling temperature sent upstream (real runs pin 0)
 
 
 # ---- scoring ---------------------------------------------------------------
@@ -148,7 +149,8 @@ def _tool_call_wire(tc) -> dict:
 
 def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
              seed: int = 42, max_tokens: int = 0, est_turn_tokens: int = 0,
-             local_provider: str = "", local_ctx: int = 0) -> TaskRun:
+             local_provider: str = "", local_ctx: int = 0,
+             temperature: float | None = None) -> TaskRun:
     world = World()
     session_id = f"s-{task.id}-{strategy}-{seed}"
     task_id = ""
@@ -190,7 +192,8 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
     for _ in range(task.max_turns):
         res: ChatResult = client.chat(messages, tools, strategy=strategy,
                                        session_id=session_id, task_id=task_id,
-                                       max_tokens=max_tokens, est_tokens=est_turn_tokens)
+                                       max_tokens=max_tokens, est_tokens=est_turn_tokens,
+                                       temperature=temperature)
         latencies.append(res.latency_ms)
         h = res.headers
         # Per-turn instrumentation, recorded for EVERY turn (including an error turn)
@@ -281,6 +284,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         answer=answer, assertion_results=assertion_results,
         output_tokens_per_turn=out_per_turn, deref_hops_per_turn=deref_per_turn,
         upstream_calls_per_turn=ucalls_per_turn, tool_calls_per_turn=calls_per_turn,
+        temperature=temperature,
     )
 
 

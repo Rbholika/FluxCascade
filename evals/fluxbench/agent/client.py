@@ -137,13 +137,19 @@ class GatewayClient:
 
     def chat(self, messages: list[dict], tools: list[dict], *, strategy: str,
              session_id: str, task_id: str = "", max_tokens: int = 0,
-             est_tokens: int = 0) -> ChatResult:
+             est_tokens: int = 0, temperature: float | None = None) -> ChatResult:
         headers = {**self._auth(), "X-Flux-Strategy": strategy, "X-Flux-Session-Id": session_id}
         if task_id:
             headers["X-Flux-Task-Id"] = task_id
         body: dict = {"model": "flux", "stream": False, "messages": messages, "tools": tools}
         if max_tokens > 0:
             body["max_tokens"] = max_tokens
+        # Sampling temperature. Real runs pin it to 0 for determinism; the gateway
+        # passes it through to both wires unchanged (VERIFY V7 OpenAI / V8 Anthropic).
+        # None = omit, so mock runs are unchanged. 0.0 is a real value, so test `is
+        # not None` rather than truthiness.
+        if temperature is not None:
+            body["temperature"] = temperature
         if self.pacer:
             # Pace on what the gateway sends UPSTREAM, not the client body (which
             # always carries the full candidate catalog). The caller passes a
