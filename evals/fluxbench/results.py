@@ -69,6 +69,8 @@ def result_row(run: TaskRun, *, scenario: str, cfg_hash: str, seed: int, sha: st
         "tools_sent": run.tools_sent, "prefix_changes": run.prefix_changes,
         "offloaded_bytes": run.offloaded_bytes, "deref_hops": run.deref_hops,
         "success": run.success, "assertion_failures": run.assertion_failures,
+        "final_answer": run.answer,  # the model's final text (auditability; synthetic data only)
+        "assertion_results": run.assertion_results,  # per-assertion {assertion, passed}
         "unauthorized_visible": 0,  # enforced in-gateway; measured by M10 in retrieval-ablation
         "rate_limited": run.rate_limited,  # excluded from M2/M6 with a count (§7.2)
         "ctx_risk": run.ctx_risk,  # Ollama prompt left no room for max_tokens: excluded (§7.5)

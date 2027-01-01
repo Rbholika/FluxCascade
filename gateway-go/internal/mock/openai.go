@@ -24,6 +24,17 @@ func OpenAIHandler(base Profile) http.HandlerFunc {
 		prof.capture("openai", body) // test aid: record what the gateway forwarded
 		rng := prof.rng()
 
+		// Signature enforcement (STEP-17): like Gemini 3, reject a follow-up whose
+		// assistant tool_call does not echo the opaque thought signature. Turn 1
+		// (no assistant tool_call yet) is unaffected.
+		if prof.RequireSignature && assistantToolCallMissingSignature(body) {
+			// Message mirrors Gemini's real 400 so a test/log reads the same.
+			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error",
+				"Function call is missing a thought_signature in functionCall parts. "+
+					"Please refer to https://aistudio.google.com/docs/thought-signatures")
+			return
+		}
+
 		// Chaos first: a 429 short-circuits everything (a real rate limit).
 		if decide(prof.P429, rng) {
 			if prof.RetryAfterS > 0 {
@@ -47,7 +58,7 @@ func OpenAIHandler(base Profile) http.HandlerFunc {
 				if probe.Stream {
 					streamOpenAIToolCall(r.Context(), w, prof, tc, inputTokens)
 				} else {
-					writeOpenAIToolCall(w, tc, inputTokens)
+					writeOpenAIToolCall(w, prof, tc, inputTokens)
 				}
 				return
 			}
@@ -74,7 +85,7 @@ func OpenAIHandler(base Profile) http.HandlerFunc {
 			return
 		}
 		if emitTool {
-			writeOpenAIToolCall(w, *prof.ToolCall, inputTokens)
+			writeOpenAIToolCall(w, prof, *prof.ToolCall, inputTokens)
 			return
 		}
 		writeOpenAICompletion(w, prof, rng, inputTokens)
@@ -84,6 +95,35 @@ func OpenAIHandler(base Profile) http.HandlerFunc {
 // mockToolCallID is the id the mock puts on the tool call it emits, so it can
 // recognise the gateway's result for that specific call.
 const mockToolCallID = "call_mock"
+
+// assistantToolCallMissingSignature reports whether the request carries an
+// assistant message with a tool_call that lacks `extra_content`. Used only in
+// RequireSignature mode to reject a follow-up that dropped the signature — the
+// failure the real Gemini run hit before the gateway+agent carried it through.
+func assistantToolCallMissingSignature(body []byte) bool {
+	var in struct {
+		Messages []struct {
+			Role      string `json:"role"`
+			ToolCalls []struct {
+				ExtraContent json.RawMessage `json:"extra_content"`
+			} `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return false
+	}
+	for _, m := range in.Messages {
+		if m.Role != "assistant" {
+			continue
+		}
+		for _, tc := range m.ToolCalls {
+			if len(tc.ExtraContent) == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // hasToolResultFor reports whether the request carries a tool result answering
 // the given tool_call_id (an OpenAI role:"tool" message with that id).
@@ -119,7 +159,8 @@ func streamOpenAIToolCall(ctx context.Context, w http.ResponseWriter, prof Profi
 		ID: mockID, Object: "chat.completion.chunk", Model: mockModel,
 		Choices: []openai.ChunkChoice{{Index: 0, Delta: openai.Delta{Role: "assistant", ToolCalls: []openai.ToolCallDelta{{
 			Index: 0, ID: mockToolCallID, Type: "function",
-			Function: openai.ToolCallFunction{Name: tc.Name, Arguments: tc.Arguments},
+			Function:     openai.ToolCallFunction{Name: tc.Name, Arguments: tc.Arguments},
+			ExtraContent: prof.sig(), // opaque signature in RequireSignature mode (STEP-17), else nil
 		}}}}},
 	})
 	tcr := "tool_calls"
@@ -137,12 +178,13 @@ func streamOpenAIToolCall(ctx context.Context, w http.ResponseWriter, prof Profi
 }
 
 // writeOpenAIToolCall is the non-streamed tool-call response.
-func writeOpenAIToolCall(w http.ResponseWriter, tc ScriptedToolCall, inputTokens int) {
+func writeOpenAIToolCall(w http.ResponseWriter, prof Profile, tc ScriptedToolCall, inputTokens int) {
 	resp := openai.CompletionResponse{
 		ID: mockID, Object: "chat.completion", Model: mockModel,
 		Choices: []openai.RespChoice{{Index: 0, FinishReason: "tool_calls", Message: openai.ChatMessage{
 			Role: "assistant", ToolCalls: []openai.ToolCallWire{{ID: mockToolCallID, Type: "function",
-				Function: openai.ToolCallFunction{Name: tc.Name, Arguments: tc.Arguments}}},
+				Function:     openai.ToolCallFunction{Name: tc.Name, Arguments: tc.Arguments},
+				ExtraContent: prof.sig()}}, // opaque signature in RequireSignature mode (STEP-17)
 		}}},
 		Usage: openai.Usage{PromptTokens: inputTokens, CompletionTokens: 1, TotalTokens: inputTokens + 1},
 	}

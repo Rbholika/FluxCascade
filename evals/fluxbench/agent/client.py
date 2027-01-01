@@ -84,6 +84,12 @@ class ToolCall:
     id: str
     name: str
     arguments: dict
+    # Opaque, provider-scoped passthrough carried verbatim from the gateway response
+    # (the OpenAI `extra_content`, e.g. Gemini 3's
+    # {"google":{"thought_signature":"..."}}). The agent NEVER parses it; it echoes
+    # it unchanged on the assistant tool-call message of the next turn, which Gemini
+    # requires in multi-turn function calling (STEP-17). None when absent.
+    extra_content: dict | None = None
 
 
 @dataclass
@@ -177,7 +183,8 @@ class GatewayClient:
                 parsed = json.loads(raw) if isinstance(raw, str) else raw
             except json.JSONDecodeError:
                 parsed = {}
-            calls.append(ToolCall(id=tc.get("id", ""), name=fn.get("name", ""), arguments=parsed))
+            calls.append(ToolCall(id=tc.get("id", ""), name=fn.get("name", ""), arguments=parsed,
+                                  extra_content=tc.get("extra_content")))
         usage = data.get("usage") or {}
         if self.pacer:  # correct the window with actual billed tokens (output incl.)
             actual = int(usage.get("prompt_tokens", 0) or 0) + int(usage.get("completion_tokens", 0) or 0)

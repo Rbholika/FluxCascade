@@ -42,6 +42,27 @@ type Profile struct {
 	// conversation emits (e.g.) flux_deref once, then plain text after the
 	// gateway feeds the resolved result back (STEP-11 deref-loop exercise).
 	ToolCall *ScriptedToolCall `json:"tool_call"`
+	// RequireSignature (FLUX_MOCK_REQUIRE_SIGNATURE) makes the mock behave like
+	// Gemini 3 in multi-turn function calling (STEP-17): every tool call it emits
+	// carries an opaque `extra_content` thought-signature, and a follow-up request
+	// whose assistant tool_call does NOT echo that signature is rejected with a 400.
+	// This is how the whole chain (agent -> gateway -> upstream) is proven to carry
+	// the signature through. Server mode only; not overridable per request.
+	RequireSignature bool `json:"-"`
+}
+
+// MockThoughtSignature is the opaque `extra_content` the mock attaches to every
+// tool call it emits when RequireSignature is set. Shape mirrors what Gemini's
+// OpenAI-compat surface returns; the gateway and agent treat it as opaque bytes.
+const MockThoughtSignature = `{"google":{"thought_signature":"mock-sig-EqQB"}}`
+
+// sig returns the signature to attach to an emitted tool call, or nil when the
+// mock is not in RequireSignature mode (so other scenarios see no extra field).
+func (p Profile) sig() json.RawMessage {
+	if p.RequireSignature {
+		return json.RawMessage(MockThoughtSignature)
+	}
+	return nil
 }
 
 // ScriptedToolCall is a tool call the mock emits. Arguments is a JSON string,

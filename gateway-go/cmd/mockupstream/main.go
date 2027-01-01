@@ -93,6 +93,9 @@ func baseProfileFromEnv() mock.Profile {
 	// replays, keyed by a "[fluxbench:<id>]" marker in the forwarded request.
 	p.ScriptDir = os.Getenv("FLUX_MOCK_SCRIPT_DIR")
 	p.CaptureDir = os.Getenv("FLUX_MOCK_CAPTURE_DIR") // test aid: dump forwarded bodies
+	// Gemini-3-like thought-signature enforcement (STEP-17): emit an opaque
+	// signature on every tool call and 400 a follow-up that fails to echo it.
+	p.RequireSignature = os.Getenv("FLUX_MOCK_REQUIRE_SIGNATURE") != ""
 	return p
 }
 

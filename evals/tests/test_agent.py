@@ -8,13 +8,14 @@ whenever the stack is up.
 """
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
 import httpx
 import pytest
-from fluxbench.agent.client import ChatResult, GatewayClient
-from fluxbench.agent.loop import ROLE_KEYS, _check, _prf, load_task, run_task
+from fluxbench.agent.client import ChatResult, GatewayClient, ToolCall
+from fluxbench.agent.loop import ROLE_KEYS, Task, _check, _prf, load_task, run_task
 from fluxbench.tools import REGISTRY, World, call_tool, tool_schemas
 
 TASKS_DIR = Path(__file__).resolve().parents[1] / "data" / "tasks"
@@ -147,6 +148,67 @@ def test_answer_contains_formatting_variant_equivalence():
     # a target in no group reduces to the literal substring (just itself).
     assert equivalences.answer_equivalents("root cause") == ["root cause"]
     assert set(equivalences.answer_equivalents("p95")) == {"p95", "95th percentile"}
+
+
+# ---- thought-signature passthrough + auditability (STEP-17) ----------------
+
+class _RecordingClient:
+    """A fake GatewayClient: emits one tool call carrying `extra_content` on turn
+    1, then a final answer, and records a deep copy of the messages handed to it
+    each turn (the loop mutates the list in place, so we snapshot it)."""
+
+    def __init__(self, extra: dict | None):
+        self._extra = extra
+        self._n = 0
+        self.turns: list[list[dict]] = []
+
+    def chat(self, messages, tools, **_kw) -> ChatResult:
+        self.turns.append(copy.deepcopy(messages))
+        self._n += 1
+        if self._n == 1:
+            return ChatResult(
+                content="", finish_reason="tool_calls",
+                tool_calls=[ToolCall(id="call_1", name="get_commit",
+                                     arguments={"sha": "x"}, extra_content=self._extra)],
+                usage={"prompt_tokens": 10, "completion_tokens": 2}, headers={}, latency_ms=1.0)
+        return ChatResult(content="the p95 is 4ms", tool_calls=[], finish_reason="stop",
+                          usage={"prompt_tokens": 5, "completion_tokens": 1}, headers={}, latency_ms=1.0)
+
+
+def _sig_task() -> Task:
+    return Task(id="sig", intent="get the commit", user="get the commit", role="sre",
+                max_turns=4, expected_tool_calls=["get_commit"],
+                final_state=[{"kind": "answer_contains", "text": "p95"}])
+
+
+def test_agent_echoes_extra_content_on_followup():
+    # The agent must carry a provider signature (extra_content) verbatim onto the
+    # assistant tool_call it replays on the next turn — what Gemini 3 requires.
+    extra = {"google": {"thought_signature": "EqQBabc"}}
+    client = _RecordingClient(extra)
+    run_task(client, _sig_task(), strategy="full_catalog", upstream="mock")
+    turn2 = client.turns[1]  # messages the agent sent on the follow-up turn
+    assistant = [m for m in turn2 if m["role"] == "assistant"][-1]
+    assert assistant["tool_calls"][0]["extra_content"] == extra, "signature not echoed verbatim"
+
+
+def test_agent_omits_extra_content_when_absent():
+    # A provider that sends no signature must not gain a spurious extra_content key.
+    client = _RecordingClient(None)
+    run_task(client, _sig_task(), strategy="full_catalog", upstream="mock")
+    assistant = [m for m in client.turns[1] if m["role"] == "assistant"][-1]
+    assert "extra_content" not in assistant["tool_calls"][0]
+
+
+def test_result_row_carries_answer_and_per_assertion_results():
+    # Auditability (synthetic data only): the row keeps the final answer and a
+    # per-assertion pass/fail list, not just the failures.
+    from fluxbench.results import result_row
+    run = run_task(_RecordingClient(None), _sig_task(), strategy="full_catalog", upstream="mock")
+    row = result_row(run, scenario="t", cfg_hash="h", seed=1, sha="s", ts="2027-01-01T00:00:00Z")
+    assert row["final_answer"] == "the p95 is 4ms"
+    assert row["assertion_results"] == [{"assertion": {"kind": "answer_contains", "text": "p95"},
+                                         "passed": True}]
 
 
 # ---- task files are well-formed -------------------------------------------

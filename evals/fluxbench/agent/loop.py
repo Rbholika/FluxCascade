@@ -85,6 +85,8 @@ class TaskRun:
     rate_limited: bool = False  # a 429 survived the retry: excluded from M2/M6, not a failure
     ctx_risk: bool = False      # an Ollama turn's prompt left no room for max_tokens: excluded
     truncated_output: bool = False  # a turn hit finish_reason=length (hit max_tokens): excluded
+    answer: str = ""            # the model's final answer text (auditability; synthetic only)
+    assertion_results: list[dict] = field(default_factory=list)  # per-assertion pass/fail
 
 
 # ---- scoring ---------------------------------------------------------------
@@ -116,6 +118,17 @@ def _check(assertion: dict, world: World, answer: str) -> bool:
         ans = answer.lower()
         return any(v in ans for v in equivalences.answer_equivalents(assertion.get("text", "")))
     return False
+
+
+def _tool_call_wire(tc) -> dict:
+    """The OpenAI tool_call dict to replay upstream. Echoes `extra_content` verbatim
+    when the provider sent one (opaque signature passthrough, STEP-17); omits it
+    otherwise so a provider that sends none sees no spurious field."""
+    w = {"id": tc.id, "type": "function",
+         "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)}}
+    if getattr(tc, "extra_content", None) is not None:
+        w["extra_content"] = tc.extra_content
+    return w
 
 
 # ---- the loop --------------------------------------------------------------
@@ -203,12 +216,13 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
             last_prefix = ph
 
         if res.finish_reason == "tool_calls" and res.tool_calls:
-            # Record the assistant message, then each tool result, then loop.
+            # Record the assistant message, then each tool result, then loop. Any
+            # provider signature (extra_content) is echoed back VERBATIM on the
+            # tool_call — Gemini 3 requires it on the follow-up turn (STEP-17); we
+            # never parse it.
             messages.append({
                 "role": "assistant", "content": res.content or None,
-                "tool_calls": [{"id": tc.id, "type": "function",
-                                "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)}}
-                               for tc in res.tool_calls],
+                "tool_calls": [_tool_call_wire(tc) for tc in res.tool_calls],
             })
             for tc in res.tool_calls:
                 result = call_tool(world, tc.name, tc.arguments)
@@ -219,12 +233,16 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         answer = res.content
         break
 
-    # Score.
+    # Score. Evaluate each final-state assertion once and keep a per-assertion
+    # pass/fail list for auditability (STEP-17, synthetic data only), alongside the
+    # failures-only list the scoring has always used.
     expected = set(task.expected_tool_calls)
     actual = set(world.tool_names_called())
     prec, rec, f1 = _prf(expected, actual, equiv=False)
     _, _, f1e = _prf(expected, actual, equiv=True)
-    failures = [json.dumps(a) for a in task.final_state if not _check(a, world, answer)]
+    checks = [(a, _check(a, world, answer)) for a in task.final_state]
+    failures = [json.dumps(a) for a, ok in checks if not ok]
+    assertion_results = [{"assertion": a, "passed": ok} for a, ok in checks]
 
     return TaskRun(
         task_id=task.id, strategy=strategy, upstream=upstream,
@@ -236,6 +254,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         latency_ms_per_turn=latencies, errors=errors,
         tool_calls_made=world.tool_names_called(), rate_limited=rate_limited,
         ctx_risk=ctx_risk, truncated_output=truncated_output,
+        answer=answer, assertion_results=assertion_results,
     )
 
 
