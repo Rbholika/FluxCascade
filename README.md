@@ -2,7 +2,7 @@
 
 > An AI gateway and MCP **tool virtualizer** that sits underneath production agents: it selects the right tools per task (so agents stop resending every schema), offloads large tool outputs behind content-addressed pointers, and fails over between providers **before the first byte** so tool-call formats stay correct. Every number in this README is traceable to a committed benchmark result file and the commit that produced it.
 
-> **Status:** 7-day portfolio project. Results are from a **synthetic 6-task benchmark** on **free-tier models** — read every rate with its N and its 95% Wilson interval, and treat overlapping intervals as *directional, not significant*. See [Limitations](#limitations-read-this).
+> **Status: a measured prototype / reference implementation**, not a production service — a 7-day portfolio project built to be defended line by line. Results are from a **synthetic 6-task benchmark** on **free-tier models** — read every rate with its N and its 95% Wilson interval, and treat overlapping intervals as *directional, not significant*. See [Limitations](#limitations-read-this) and [Not production-ready](#not-production-ready-whats-missing).
 
 <!-- Add an exported architecture PNG at docs/img/architecture.png and a Jaeger screenshot
      per the note in "Observability" below; the Mermaid diagram renders inline meanwhile. -->
@@ -265,6 +265,18 @@ Every upstream call is a traced OTel span. Run `make up-obs` for Jaeger (`:16686
 - **Free-tier models** (`gemini-3.5-flash-lite`, Groq `openai/gpt-oss-20b`, Ollama `llama3.2:3b`) — a weak model is still weak; FluxCascade removes token bloat and selection confusion, it does not make a model competent.
 - **List prices are `TBD`** (no cited prices pasted yet), so every cost column is TBD.
 - Some mock-path token counts are **mock tokens** (chars/4 stand-in), labeled `(mock)` wherever they appear.
+
+## Not production-ready: what's missing
+
+FluxCascade is a measured prototype. Running it as a real service would need, at least:
+
+- **High availability** — it's a single gateway instance with no replication, leader election, or graceful rolling restart; a crash drops in-flight requests.
+- **AuthN / multi-tenancy** — auth is a static API-key → role-mask map; there's no identity provider, per-tenant isolation, quotas, or audit of who called what.
+- **Secrets management** — provider keys come from a local `.env`; there's no vault/KMS, rotation, or leak detection.
+- **Redis data lifecycle** — task tool sets, refs and snapshots are stored without enforced TTLs-at-scale or encryption at rest/in transit; eviction and PII handling aren't addressed.
+- **Load / soak testing** — no concurrency-at-load, sustained-throughput, or memory-over-time numbers; all latency figures are single-client.
+- **SLOs and alerting** — traces exist, but there are no defined SLOs, error budgets, dashboards, or paging.
+- **Real-workload evaluation** — the benchmark is N=6 synthetic tasks with labeled distractors, not production traffic; nothing here is validated against real agent workloads.
 
 ## Future work
 
