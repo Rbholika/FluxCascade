@@ -284,6 +284,34 @@ def test_ttft_trace_plan_counts_requests_against_rpd(monkeypatch):
     assert budget.check_budget(scn)["ok"]
 
 
+def test_int_env_treats_empty_as_unset(monkeypatch):
+    # E38: a shell leaves FLUX_BENCH_MAX_REAL_REQUESTS="" after `export X=`; empty or
+    # whitespace must mean UNSET (default), not crash int("").
+    for blank in ("", "   ", "\t"):
+        monkeypatch.setenv("FLUX_BENCH_MAX_REAL_REQUESTS", blank)
+        assert budget.max_real_requests() == 60
+    monkeypatch.setenv("FLUX_BENCH_MAX_REAL_REQUESTS", " 123 ")
+    assert budget.max_real_requests() == 123
+    monkeypatch.delenv("FLUX_BENCH_MAX_REAL_REQUESTS", raising=False)
+    assert budget.max_real_requests() == 60
+
+
+def test_int_env_non_integer_is_clear_error(monkeypatch):
+    monkeypatch.setenv("FLUX_BENCH_MAX_REAL_REQUESTS", "lots")
+    with pytest.raises(budget.BudgetError, match="not an integer"):
+        budget.max_real_requests()
+
+
+def test_ttft_trace_dry_run_shows_real_max_tokens():
+    # E39: the dry-run used to print the generic provider max_tokens (1024) though
+    # the trace sends TRACE_MAX_TOKENS (16); the plan now carries the real value and
+    # the table shows it.
+    plan = budget.plan_requests(scenarios.load("ttft-trace"))
+    assert plan["max_tokens"] == budget.TRACE_MAX_TOKENS == 16
+    table = budget.dry_run_table(scenarios.load("ttft-trace"))
+    assert "max_tokens per request=16" in table
+
+
 # ---- pricing ---------------------------------------------------------------
 
 def test_pricing_tbd_until_pasted():

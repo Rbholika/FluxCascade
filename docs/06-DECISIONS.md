@@ -175,6 +175,12 @@ This is the clean, guarded, pre-registered confirmation that **only the gap-awar
 
 *Scope of the trace.* Whatever it shows, a collected trace is **one ~15-minute window on one day**, not a time-of-day or across-day distribution. It can establish whether this provider's TTFT is bimodal *at all*; it cannot characterise diurnal variation. Any Run 4 pre-registration must state this limit.
 
+*What the trace showed (`6cc76fe`, one ~13-min window on 2027-01-01, n≈100/class; numbers in [18-MEASUREMENTS-LOG](18-MEASUREMENTS-LOG.md)).* Two findings, both bearing directly on D28/D28.1:
+- **Real TTFT here is unimodal and right-skewed, not bimodal.** The gap probe's best upper-half ratio is **1.22 (cold) / 1.25 (warm)**, far below the 3.0 threshold — so on this provider **D28.1's gap rule correctly falls back to percentile**, and it is D28's **p95** rule that would actually apply. The gap rule is validated (Run 3) but would not *engage* here; that is the right behaviour, not a failure. The whole reason Part C exists was to check this premise before pre-registering a gap-rule run against a real provider — and the premise does not hold for Gemini in this window.
+- **D28's "warm ⇒ no tail" is only PARTLY supported.** Medians are statistically indistinguishable (Mann–Whitney U **p=0.41**; cold 1012 vs warm 979 ms), but the distributions **do** differ (two-sample KS **p=0.0017**): the warm **tail is lighter, not absent** — cold p95/p99 **2163 / 3352 ms** vs warm **1458 / 1943 ms** (bootstrap CIs in docs/18). So warming shifts the tail down rather than removing it; the cache-aware delay's premise ("warm is fast, only its own tail pays") holds directionally but should not be stated as "warm has no tail." A curiosity left unexplained: the warm **minimum** (866 ms) is *above* the cold minimum (592 ms).
+
+*Run 4 — roadmap (not scheduled, not pre-registered).* The honest next experiment: replay this trace through the chaos `trace_replay` mode with **both primary and backup drawn from the trace** (cold/warm preserved, paired per CRN nonce), run the **p95** rule (D28) — the one that would apply here — and measure whether hedging helps a *real, unimodal, right-skewed* tail (where the gain is smaller than on the synthetic bimodal tail, if any). Known limitation of replay: resampling an empirical trace **cannot produce a TTFT above the observed maximum**, so it under-states the true worst case; a Run 4 must say so. It stays a separate pre-registration, after more than one window is collected.
+
 ---
 ## Measurements log
 Moved to `18-MEASUREMENTS-LOG.md`.
