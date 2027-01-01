@@ -139,6 +139,27 @@ Incidents that tested these decisions are logged in [`INCIDENTS.md`](INCIDENTS.m
 
 **Status.** Proposed and implemented behind the flag, with unit tests (unimodal → percentile; bimodal → fast edge; slow-fraction > budget → hedge rate ≈ budget, never above). **No accept/reject** — that waits on a pre-registered run on an unseen seed, per the exploratory-sweep protocol. Not wired into any default or real-provider path.
 
+**Run 3 — confirmatory, pre-registered (committed BEFORE running; predictions locked).**
+
+*Design (fixed).* Arms: `off` | `p95` (percentile rule) | `gap` (D28.1). Budget **0.10** for both hedged arms — chosen from the exploratory grid, where 0.10 was the smallest budget that cleared the tail at every tail level (0.02/0.05 were budget-limited at 10 %). Tails **3 %** and **10 %** (synthetic, cache-aware mock, `cold_frac 0.5`). **Seed 90125** — new, never used before: Runs 1/2 did not record a seed (gateway default `42`, or the `777` used by the CRN demo); the exploratory grid used seeds `1` and `2`; 90125 is none of `{1, 2, 42, 777}`. `n = 1000` measured requests per arm per tail; warmup 300, rps 60, exceedance threshold **100 ms** — unchanged from the exploratory grid.
+
+*Hygiene.* CRN nonces (identical requests across arms); the warmth store (Redis) is **flushed and the gateway restarted before every cell** (E37); the `-rule` read-back guard (gateway `delay_rule` must equal the label) and the cold-estimator **starvation guard** must pass — **a failing guard aborts the whole run; no partial publish.**
+
+*Metric & test.* Tail-exceedance indicator `TTFT > 100 ms`, **paired per request vs `off`** on common nonces. Test: **exact one-sided McNemar** (binomial on the discordant pairs), **Holm-adjusted** across H1–H3, **α = 0.05**.
+
+*Hypotheses & accept rule (locked).*
+- **H1 (tail 10 %):** `gap` beats `off` — `exceedance(gap) ≤ 0.5 × exceedance(off)` **AND** Holm-adjusted p < 0.05.
+- **H2 (tail 3 %):** `gap` beats `off` — same criterion.
+- **H3 (tail 3 %):** `gap` **non-inferior** to `p95` — `exceedance(gap) ≤ exceedance(p95) + 0.5 percentage points`.
+- **Side constraints** (every hedged arm, both tails): p50 regression vs `off` ≤ 5 %; extra-request rate ≤ budget (from `/debug/hedge`); wasted-input PROXY ≤ 10 %; errors ≤ 0.5 %.
+- **ACCEPT D28.1 iff** H1, H2 and H3 all pass **with** all side constraints; otherwise **REJECT**.
+
+*Predictions (recorded now).* `gap` ACCEPT at both tails; `p95` at 10 % shows no improvement (|net| < 1 pp); `p95` at 3 % improves.
+
+*What ACCEPT changes.* D28.1 status → "Accepted (mechanism validated on a synthetic tail)." Hedging stays **OFF for real providers** (D28 quota rule); a real-trace replay (Part C) is a separate, later pre-registration. Runs 1, 2 and the exploratory grid stay reported exactly as they are.
+
+*Result.* `TBD (flux-bench)` — filled in by Step 3 after the single run.
+
 ---
 ## Measurements log
 Moved to `18-MEASUREMENTS-LOG.md`.
