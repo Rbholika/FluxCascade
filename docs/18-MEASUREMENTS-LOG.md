@@ -44,3 +44,23 @@ Cited result files live in `evals/results/published/` (tracked in git); scratch 
 | 2026-12-30 | Catalog embedding time (258 tools, bge-small-en-v1.5, batch 64) | 3.6–3.7 s | `make seed` self-timer (local, CPU; excludes one-time model load) |
 | 2026-12-30 | full_catalog prompt size (258 tool schemas, OpenAI tools[].function) | ~42,426 estimated tokens | chars/4 (project stand-in, mock/profile.go) over compact-JSON tool objects from evals/data/{mcp_real,distractors}; 258 tools, ~164 tok/tool |
 | 2026-12-30 | per_task k=8 prompt size (8 tool schemas) | ~1,316 estimated tokens | chars/4 over 8× average tool object; vs Groq TPM 8000 → fits (full_catalog does not) |
+
+## Gateway overhead load test (local mock, laptop)
+
+The gateway's **added latency** over a zero-TTFT mock upstream, from the stdlib Go load
+generator `gateway-go/cmd/loadgen` (`make loadgen ARGS='-rps <r> -dur 60s -strategy <s>'`).
+It drives the *same* chat request at a fixed rate against the mock directly and against
+the gateway, and reports the p50/p95/p99 **difference** (gateway − mock direct) = pure
+gateway overhead. Mock only, $0. The run **aborts / is flagged SATURATED** (and exits
+non-zero) if the host can't keep the send schedule (send-lag p99 over one interval) or
+hits the in-flight cap, so a CPU-pegged laptop is never recorded as a clean number.
+`passthrough` sends the whole catalog upstream; `per_task` opens one task (one-time
+selection excluded) and sends the shrunk set per turn. **These are not yet run — fill
+from a `make loadgen` run; do not estimate.**
+
+| Date | Metric (added latency = gateway − mock-direct) | p50 | p95 | p99 | rps | N | Label | Machine |
+|---|---|---|---|---|---|---|---|---|
+| TBD | gateway overhead — passthrough | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 25 | TBD | local mock, laptop | TBD (loadgen) |
+| TBD | gateway overhead — passthrough | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 50 | TBD | local mock, laptop | TBD (loadgen) |
+| TBD | gateway overhead — per_task | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 25 | TBD | local mock, laptop | TBD (loadgen) |
+| TBD | gateway overhead — per_task | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 50 | TBD | local mock, laptop | TBD (loadgen) |

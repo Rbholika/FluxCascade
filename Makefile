@@ -26,7 +26,7 @@ VENV_PY := $(VENV_BIN)/python
 .DEFAULT_GOAL := help
 
 .PHONY: help preflight venv up up-obs down ps psql redis-cli migrate seed \
-        run-gw run-ret run-mock test test-int bench smoke-real lint fmt
+        run-gw run-ret run-mock test test-int bench loadgen smoke-real lint fmt
 
 help: ## List available targets
 	@echo "FluxCascade targets:"
@@ -110,3 +110,6 @@ smoke-real: ## real-provider smoke: Groq, Ollama + forced failover (STEP-14; nee
 
 bench: ## flux-bench: make bench SCENARIO=all-mock (needs infra+retrieval up)
 	$(VENV_PY) -m fluxbench.cli run $(SCENARIO) $(BENCH_ARGS)
+
+loadgen: ## gateway overhead vs mock-direct (needs run-mock; per_task also run-gw+run-ret). ARGS='-rps 25 -dur 60s -strategy passthrough'
+	cd gateway-go && go run ./cmd/loadgen $(ARGS)
