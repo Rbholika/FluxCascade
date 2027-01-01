@@ -81,3 +81,37 @@ func TestRedisRefRoundTripAndSessionScope(t *testing.T) {
 		t.Fatalf("cross-session ref must be a miss; found=%v err=%v", found, err)
 	}
 }
+
+func TestRedisServedByRoundTripAndExpiry(t *testing.T) {
+	s := NewRedisStore(addr(), time.Minute, time.Minute)
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.Ping(ctx); err != nil {
+		t.Skipf("no Redis at %s: %v", addr(), err)
+	}
+
+	const prefix = "abc123def456"
+
+	// Miss before any serve is a cold read (D28).
+	if p, ok := s.ServedBy(ctx, prefix); ok {
+		t.Fatalf("expected cold miss, got provider=%q", p)
+	}
+	if err := s.RecordServe(ctx, prefix, "groq", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := s.ServedBy(ctx, prefix); !ok || p != "groq" {
+		t.Fatalf("ServedBy = %q,%v, want groq,true", p, ok)
+	}
+	// A short TTL expires to a cold read (warm window is the provider cache TTL).
+	if err := s.RecordServe(ctx, prefix, "groq", 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if p, ok := s.ServedBy(ctx, prefix); ok {
+		t.Fatalf("expected expiry to read cold, got provider=%q", p)
+	}
+	// A zero/empty record is a no-op (never hedge-records an empty prefix).
+	if err := s.RecordServe(ctx, "", "groq", time.Minute); err != nil {
+		t.Fatalf("empty-prefix record should be a no-op, got %v", err)
+	}
+}

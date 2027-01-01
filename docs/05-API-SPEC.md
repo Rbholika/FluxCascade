@@ -28,8 +28,13 @@
 | `X-Flux-Offloaded-Bytes` | bytes replaced by refs in this request |
 | `X-Flux-Deref-Hops` | deref hops taken (see note) |
 | `X-Flux-Trace-Id` | OTel trace ID |
+| `X-Flux-Hedged` | `1` when the route raced a hedged request (D28); absent otherwise |
+| `X-Flux-Hedge-Winner` | provider whose first byte won the race (set only when hedged) |
 
-That is the full set of 12 response headers the gateway writes (`X-Flux-Chaos` is a *request* header only). Deref hops happen after the response headers are sent, so the **final** count is also emitted in a closing SSE comment line `: flux deref_hops=N` and on the trace; the `X-Flux-Deref-Hops` header carries the count known at header-flush time.
+That is the full set of response headers the gateway writes (`X-Flux-Chaos` and `X-Flux-Debug-Timing` are *request* headers only). The last two rows appear only when cache-aware hedging is enabled (D28, off by default) and a hedge actually fired. Deref hops happen after the response headers are sent, so the **final** count is also emitted in a closing SSE comment line `: flux deref_hops=N` and on the trace; the `X-Flux-Deref-Hops` header carries the count known at header-flush time.
+
+### Cache-aware hedged requests (D28, opt-in)
+Off by default. When `FLUX_HEDGE_ENABLED=1`, a route may start a second attempt on the next eligible provider if the primary has not produced its first byte within a delay. The delay is a percentile of the primary's observed TTFT, chosen by whether the request's `prefix_hash` is *warm* (the same provider served that prefix within `FLUX_HEDGE_WARM_TTL`): warm → p99, cold/unknown → p95. Before `FLUX_HEDGE_MIN_SAMPLES` TTFT samples exist for a provider, an operator `FLUX_HEDGE_STATIC_DELAY_MS` is used instead (no default — without it, hedging stays off until samples accrue). The hedge never fires after the first byte (D11), never into an open breaker, and is rate-capped by `FLUX_HEDGE_BUDGET` (fraction of routes, default 0.05). The loser is cancelled on the winner's first content-bearing event. `FLUX_HEDGE_SKIP_WARM=1` suppresses hedging on warm prefixes entirely. Hedging is mock-only in v1 (it consumes backup quota); real-provider hedging waits for a later ADR.
 
 ### `POST /v1/chat/completions`: OpenAI-compatible subset
 Supported: `model` (mapped through config aliases; `flux-auto` = router decides), `messages` (system/user/assistant/tool; text content and tool calls), `tools` (function type), `tool_choice` (`auto` | `none` | named), `max_tokens`, `temperature`, `stream`. Unsupported fields → 400 naming the field (never silently dropped). The client's `tools` are the **candidate universe**, intersected with what the caller's role may see. VERIFY field shapes: https://platform.openai.com/docs/api-reference/chat

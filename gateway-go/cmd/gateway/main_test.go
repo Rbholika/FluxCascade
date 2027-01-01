@@ -14,7 +14,7 @@ func TestBuildRouterFailsOnMissingKey(t *testing.T) {
 	cfg := &config.Config{Providers: []config.ProviderSpec{
 		{Name: "groq", Wire: "openai", URL: "https://api.groq.com/openai", Model: "m", KeyEnv: "FLUX_FAKE_KEY_FOR_TEST"},
 	}}
-	_, err := buildRouter(cfg)
+	_, err := buildRouter(cfg, nil)
 	if err == nil || !strings.Contains(err.Error(), "FLUX_FAKE_KEY_FOR_TEST") {
 		t.Fatalf("want a startup error naming the missing key var, got %v", err)
 	}
@@ -25,7 +25,7 @@ func TestBuildRouterKeylessOK(t *testing.T) {
 	cfg := &config.Config{Providers: []config.ProviderSpec{
 		{Name: "mock", Wire: "openai", URL: "http://127.0.0.1:8081", Model: "mock"},
 	}}
-	if _, err := buildRouter(cfg); err != nil {
+	if _, err := buildRouter(cfg, nil); err != nil {
 		t.Fatalf("keyless provider should build, got %v", err)
 	}
 }
@@ -36,7 +36,7 @@ func TestBuildRouterWithKeyOK(t *testing.T) {
 	cfg := &config.Config{Providers: []config.ProviderSpec{
 		{Name: "groq", Wire: "openai", URL: "https://api.groq.com/openai", Model: "m", KeyEnv: "FLUX_FAKE_KEY_FOR_TEST"},
 	}}
-	if _, err := buildRouter(cfg); err != nil {
+	if _, err := buildRouter(cfg, nil); err != nil {
 		t.Fatalf("provider with a set key should build, got %v", err)
 	}
 }

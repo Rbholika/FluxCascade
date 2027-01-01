@@ -28,6 +28,8 @@ const (
 	HdrOffloadedBytes = "X-Flux-Offloaded-Bytes" // total tool-output bytes replaced by refs
 	HdrDerefHops      = "X-Flux-Deref-Hops"      // gateway deref/search loop hops (non-stream; stream reports it as an SSE comment)
 	HdrTraceID        = "X-Flux-Trace-Id"
+	HdrHedged         = "X-Flux-Hedged"       // "1" when this route raced a hedge request (D28)
+	HdrHedgeWinner    = "X-Flux-Hedge-Winner" // provider whose first byte won the race (set only when hedged)
 
 	// Per-component prepare() timings, echoed only when the server is configured
 	// for it (FLUX_DEBUG_TIMING) AND the request carries HdrDebugTiming: "1". They

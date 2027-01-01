@@ -42,6 +42,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req = pr.req
+	r = withHedgePlan(r, pr) // D28: carry prefix hash + model for the hedged path
 	writeHeaders := func(result router.Result) { s.setFluxHeaders(r, w.Header(), pr, result) }
 
 	// r.Context() carries the gateway.request span and is cancelled when the

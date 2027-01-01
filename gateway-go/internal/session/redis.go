@@ -89,6 +89,34 @@ func (s *RedisStore) PutTaskTools(ctx context.Context, sessionID, taskID string,
 	return s.rdb.Set(ctx, taskKey(sessionID, taskID), b, s.taskTTL).Err()
 }
 
+// serveKey tracks which provider most recently served a compiled prefix, for
+// D28 cache-aware hedging. It is NOT session-scoped: a provider's prompt cache is
+// keyed on the prefix bytes, so warmth carries across sessions that share a
+// prefix. The TTL is the warm window (a stand-in for the provider's cache TTL),
+// so an expired key reads as "cold" with no extra bookkeeping.
+func serveKey(prefixHash string) string { return "flux:serve:" + prefixHash }
+
+// RecordServe notes that provider served prefixHash, resetting the warm TTL.
+func (s *RedisStore) RecordServe(ctx context.Context, prefixHash, provider string, ttl time.Duration) error {
+	if prefixHash == "" || ttl <= 0 {
+		return nil
+	}
+	return s.rdb.Set(ctx, serveKey(prefixHash), provider, ttl).Err()
+}
+
+// ServedBy returns the provider that last served prefixHash within the warm
+// window, if any. A miss (or error) reads as cold (ok=false).
+func (s *RedisStore) ServedBy(ctx context.Context, prefixHash string) (string, bool) {
+	if prefixHash == "" {
+		return "", false
+	}
+	v, err := s.rdb.Get(ctx, serveKey(prefixHash)).Result()
+	if err != nil {
+		return "", false // redis.Nil miss or connection error: treat as cold
+	}
+	return v, true
+}
+
 // refKey matches docs/04 §4.5: flux:ref:{session}:{hash16}. The id is the first
 // 16 hex chars of the content's SHA-256 (set by the offloader), so it is
 // content-addressed — the same bytes always map to the same key (idempotent

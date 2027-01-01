@@ -42,6 +42,8 @@ type ChaosProfile struct {
 	ExtraTTFTMs   int
 	PMidstreamCut float64
 	Window        int
+	PTTFTTail     float64 // fraction of calls that get the synthetic TTFT tail (D28 sweep)
+	TailTTFTMs    int     // extra TTFT added on a tail call
 }
 
 // Config is the fully-validated gateway configuration.
@@ -84,6 +86,15 @@ type Config struct {
 	// Chaos (STEP-14). Keyed by provider name. Nil/empty means no fault injection.
 	Chaos     map[string]ChaosProfile // FLUX_CHAOS
 	ChaosSeed int64                   // FLUX_CHAOS_SEED (deterministic fault injection)
+
+	// Hedged requests (D28). All off by default; HedgeEnabled gates the whole
+	// feature. Mock-only in v1 (quota); real-provider hedging waits for a later ADR.
+	HedgeEnabled     bool          // FLUX_HEDGE_ENABLED
+	HedgeBudget      float64       // FLUX_HEDGE_BUDGET: max fraction of routes hedged (rolling); default 0.05
+	HedgeMinSamples  int           // FLUX_HEDGE_MIN_SAMPLES: TTFT samples per key before percentile delay
+	HedgeStaticDelay time.Duration // FLUX_HEDGE_STATIC_DELAY_MS: operator fallback before min samples; 0 => off until samples
+	HedgeWarmTTL     time.Duration // FLUX_HEDGE_WARM_TTL_MS: how long a served prefix counts as warm (stand-in for per-provider cache TTL)
+	HedgeSkipWarm    bool          // FLUX_HEDGE_SKIP_WARM: warm prefix suppresses hedging entirely (the skip-when-warm sweep arm)
 }
 
 // validStrategies / validModes gate the two config enums so a typo fails fast at
@@ -114,6 +125,8 @@ const (
 	defaultTTFTSLA         = 10 * time.Second // generous: real LLM TTFT is seconds
 	defaultBreakerFailures = 5
 	defaultBreakerCooldown = 10 * time.Second
+	defaultHedgeBudget     = 0.05            // hedge at most 5% of routes (D28 extra-request cap)
+	defaultHedgeWarmTTL    = 5 * time.Minute // served-prefix warmth window (stand-in for provider cache TTL)
 )
 
 // Defaults in code (CLAUDE.md convention).
@@ -159,6 +172,11 @@ func Load() (*Config, error) {
 		TTFTSLA:             defaultTTFTSLA,
 		BreakerFailures:     defaultBreakerFailures,
 		BreakerCooldown:     defaultBreakerCooldown,
+
+		HedgeEnabled:  parseBool(os.Getenv("FLUX_HEDGE_ENABLED")),
+		HedgeBudget:   defaultHedgeBudget,
+		HedgeWarmTTL:  defaultHedgeWarmTTL,
+		HedgeSkipWarm: parseBool(os.Getenv("FLUX_HEDGE_SKIP_WARM")),
 	}
 
 	// Millisecond-valued durations (FLUX_*_MS): parse an int, treat as ms.
@@ -168,6 +186,8 @@ func Load() (*Config, error) {
 	}{
 		{"FLUX_TTFT_SLA_MS", &c.TTFTSLA},
 		{"FLUX_BREAKER_COOLDOWN_MS", &c.BreakerCooldown},
+		{"FLUX_HEDGE_STATIC_DELAY_MS", &c.HedgeStaticDelay},
+		{"FLUX_HEDGE_WARM_TTL_MS", &c.HedgeWarmTTL},
 	} {
 		if v := os.Getenv(d.env); v != "" {
 			n, err := strconv.Atoi(v)
@@ -183,6 +203,20 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("FLUX_BREAKER_FAILURES: want a positive integer, got %q", v)
 		}
 		c.BreakerFailures = n
+	}
+	if v := os.Getenv("FLUX_HEDGE_BUDGET"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f < 0 || f > 1 {
+			return nil, fmt.Errorf("FLUX_HEDGE_BUDGET: want a fraction in [0,1], got %q", v)
+		}
+		c.HedgeBudget = f
+	}
+	if v := os.Getenv("FLUX_HEDGE_MIN_SAMPLES"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("FLUX_HEDGE_MIN_SAMPLES: want a non-negative integer, got %q", v)
+		}
+		c.HedgeMinSamples = n
 	}
 
 	chaos, err := parseChaos(os.Getenv("FLUX_CHAOS"))
@@ -468,6 +502,18 @@ func parseChaos(s string) (map[string]ChaosProfile, error) {
 					return nil, fmt.Errorf("%s.window: want a non-negative integer, got %q", name, v)
 				}
 				p.Window = n
+			case "p_ttft_tail":
+				f, err := parseProb(v)
+				if err != nil {
+					return nil, fmt.Errorf("%s.p_ttft_tail: %w", name, err)
+				}
+				p.PTTFTTail = f
+			case "tail_ttft_ms":
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("%s.tail_ttft_ms: want a non-negative integer, got %q", name, v)
+				}
+				p.TailTTFTMs = n
 			default:
 				return nil, fmt.Errorf("%s: unknown field %q", name, k)
 			}

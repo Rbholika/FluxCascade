@@ -128,6 +128,22 @@ func (s *Server) setFluxHeaders(r *http.Request, h http.Header, pr *prepResult, 
 	if pr.prefixHash != "" {
 		h.Set(telemetry.HdrPrefixHash, pr.prefixHash)
 	}
+	// D28: surface whether this route raced a hedge and who won, and refresh the
+	// served-prefix warmth so the next identical prefix reads as warm. Recording
+	// is fire-and-forget on a detached context so it never adds to TTFT, and is a
+	// no-op unless hedging is enabled and we have a prefix + winner.
+	if result.Hedged {
+		h.Set(telemetry.HdrHedged, "1")
+		h.Set(telemetry.HdrHedgeWinner, result.Provider)
+	}
+	if s.serveStore != nil && s.cfg != nil && s.cfg.HedgeEnabled && pr.prefixHash != "" && result.Provider != "" {
+		prefix, winner, ttl := pr.prefixHash, result.Provider, s.cfg.HedgeWarmTTL
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = s.serveStore.RecordServe(ctx, prefix, winner, ttl)
+		}()
+	}
 	if pr.offloadedBytes > 0 {
 		h.Set(telemetry.HdrOffloadedBytes, strconv.Itoa(pr.offloadedBytes))
 	}
@@ -144,6 +160,16 @@ func (s *Server) setFluxHeaders(r *http.Request, h http.Header, pr *prepResult, 
 		h.Set(telemetry.HdrTCompileMs, ms(pr.tCompile))
 		h.Set(telemetry.HdrTPrepMs, ms(pr.tPrep))
 	}
+}
+
+// withHedgePlan returns r carrying the D28 hedge plan (compiled prefix hash +
+// model) on its context, so the router's hedged path can look up prefix warmth
+// and key its TTFT estimator. A no-op in effect when hedging is off (the router
+// ignores the plan), so it is always attached.
+func withHedgePlan(r *http.Request, pr *prepResult) *http.Request {
+	return r.WithContext(router.WithHedgePlan(r.Context(), router.HedgePlan{
+		PrefixHash: pr.prefixHash,
+	}))
 }
 
 // ms renders a duration as milliseconds with microsecond precision, for the

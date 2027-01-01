@@ -52,7 +52,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	rtr, err := buildRouter(cfg)
+	// The session store is created before the router so the D28 warmth oracle
+	// (which reads served-prefix metadata from Redis) can be wired into it.
+	store := session.NewRedisStore(cfg.RedisAddr, cfg.TaskTTL, cfg.RefTTL)
+	defer store.Close()
+
+	rtr, err := buildRouter(cfg, warmOracle{store: store})
 	if err != nil {
 		log.Error("router build failed", "err", err.Error())
 		os.Exit(1)
@@ -74,8 +79,6 @@ func main() {
 	}
 	catalog.StartRefresher(rootCtx, cfg.CatalogRefresh)
 
-	store := session.NewRedisStore(cfg.RedisAddr, cfg.TaskTTL, cfg.RefTTL)
-	defer store.Close()
 	selector := toolsel.NewSelector(toolsel.Config{
 		DefaultStrategy: cfg.DefaultStrategy, AllowOverrides: cfg.AllowOverrides,
 		K: cfg.RetrieveK, Mode: cfg.RetrieveMode,
@@ -86,6 +89,7 @@ func main() {
 	loop := deref.New(cfg.DerefMaxHops, store, log)
 	srv := httpapi.New(cfg, log, httpapi.Deps{
 		Router: rtr, Selector: selector, Compiler: comp, Offloader: off, DerefLoop: loop,
+		ServeStore: store, // D28: record which provider served each prefix (warmth)
 	})
 	srv.AddReadyCheck(httpapi.ReadyCheck{Name: "redis", Check: store.Ping})
 	srv.AddReadyCheck(httpapi.ReadyCheck{Name: "retrieval", Check: retrievalHealth(otelClient, cfg.RetrievalURL)})
@@ -132,7 +136,7 @@ func main() {
 // openaicompat (mock/Groq); the anthropic wire through anthropiccompat (mock
 // now, Ollama in STEP-14). A single canonical pipeline feeds either, so an
 // OpenAI-format client can be served by an Anthropic upstream just by config.
-func buildRouter(cfg *config.Config) (*router.Router, error) {
+func buildRouter(cfg *config.Config, oracle router.WarmOracle) (*router.Router, error) {
 	var ps []provider.Provider
 	for _, spec := range cfg.Providers {
 		// Resolve the API key from its env var NAME. A routed provider that
@@ -166,6 +170,8 @@ func buildRouter(cfg *config.Config) (*router.Router, error) {
 				ExtraTTFTMs:   prof.ExtraTTFTMs,
 				PMidstreamCut: prof.PMidstreamCut,
 				Window:        prof.Window,
+				PTTFTTail:     prof.PTTFTTail,
+				TailTTFTMs:    prof.TailTTFTMs,
 			}, cfg.ChaosSeed)
 		}
 		ps = append(ps, p)
@@ -177,7 +183,26 @@ func buildRouter(cfg *config.Config) (*router.Router, error) {
 		TTFTSLA:         cfg.TTFTSLA,
 		BreakerFailures: cfg.BreakerFailures,
 		BreakerCooldown: cfg.BreakerCooldown,
+		// D28 hedging: off unless FLUX_HEDGE_ENABLED. Mock-only in v1 (quota).
+		Hedge: router.HedgeOptions{
+			Enabled:     cfg.HedgeEnabled,
+			Budget:      cfg.HedgeBudget,
+			MinSamples:  cfg.HedgeMinSamples,
+			StaticDelay: cfg.HedgeStaticDelay,
+			SkipWarm:    cfg.HedgeSkipWarm,
+			Oracle:      oracle,
+		},
 	}, ps...), nil
+}
+
+// warmOracle adapts the session store's ServedBy to router.WarmOracle: a prefix
+// is warm for a provider if that same provider served it within the warm TTL
+// (D28). The read is best-effort — a Redis miss or error reads as cold.
+type warmOracle struct{ store *session.RedisStore }
+
+func (o warmOracle) Warm(ctx context.Context, prefixHash, provider string) bool {
+	p, ok := o.store.ServedBy(ctx, prefixHash)
+	return ok && p == provider
 }
 
 // otelTransport instruments the outbound HTTP client so upstream calls appear

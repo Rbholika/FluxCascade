@@ -80,6 +80,33 @@ func TestExtraTTFTRespectsCancel(t *testing.T) {
 	}
 }
 
+func TestTailTTFTRespectsCancel(t *testing.T) {
+	// PTTFTTail=1 => every active call gets the tail delay; a cancelled context
+	// must still short-circuit it (same contract as ExtraTTFTMs).
+	c := New(&fakeProvider{}, Profile{PTTFTTail: 1, TailTTFTMs: 10_000}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if _, err := c.Stream(ctx, &canonical.Request{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("tail-TTFT delay ignored cancellation")
+	}
+}
+
+func TestTailTTFTZeroFractionNoDelay(t *testing.T) {
+	// PTTFTTail=0 => the tail never fires; the call opens promptly.
+	c := New(&fakeProvider{}, Profile{PTTFTTail: 0, TailTTFTMs: 10_000}, 1)
+	start := time.Now()
+	if _, err := c.Stream(context.Background(), &canonical.Request{}); err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("tail delay fired with PTTFTTail=0")
+	}
+}
+
 func TestMidstreamCut(t *testing.T) {
 	c := New(&fakeProvider{}, Profile{PMidstreamCut: 1}, 1)
 	es, err := c.Stream(context.Background(), &canonical.Request{})

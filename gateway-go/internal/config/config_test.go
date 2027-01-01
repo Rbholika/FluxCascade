@@ -87,6 +87,48 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadHedgeDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("FLUX_API_KEYS", "devkey:1")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.HedgeEnabled {
+		t.Errorf("HedgeEnabled = true by default, want false")
+	}
+	if c.HedgeBudget != 0.05 {
+		t.Errorf("HedgeBudget = %v, want 0.05 default", c.HedgeBudget)
+	}
+	if c.HedgeWarmTTL != 5*time.Minute {
+		t.Errorf("HedgeWarmTTL = %v, want 5m default", c.HedgeWarmTTL)
+	}
+
+	t.Setenv("FLUX_HEDGE_ENABLED", "true")
+	t.Setenv("FLUX_HEDGE_BUDGET", "0.1")
+	t.Setenv("FLUX_HEDGE_MIN_SAMPLES", "50")
+	t.Setenv("FLUX_HEDGE_STATIC_DELAY_MS", "25")
+	t.Setenv("FLUX_HEDGE_WARM_TTL_MS", "60000")
+	t.Setenv("FLUX_HEDGE_SKIP_WARM", "true")
+	c, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !c.HedgeEnabled || c.HedgeBudget != 0.1 || c.HedgeMinSamples != 50 ||
+		c.HedgeStaticDelay != 25*time.Millisecond || c.HedgeWarmTTL != time.Minute || !c.HedgeSkipWarm {
+		t.Errorf("hedge overrides not applied: %+v", c)
+	}
+}
+
+func TestLoadRejectsBadHedgeBudget(t *testing.T) {
+	t.Setenv("FLUX_API_KEYS", "devkey:1")
+	for _, bad := range []string{"-0.1", "1.5", "abc"} {
+		t.Setenv("FLUX_HEDGE_BUDGET", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("FLUX_HEDGE_BUDGET=%q: expected error", bad)
+		}
+	}
+}
+
 func TestLoadRejectsBadNumbers(t *testing.T) {
 	for _, bad := range []string{"0", "-1", "abc"} {
 		t.Setenv("FLUX_MAX_BODY_BYTES", bad)

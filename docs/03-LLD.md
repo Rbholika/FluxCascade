@@ -318,6 +318,32 @@ Notes:
 - Headers are written only after a provider produced its first event, so `X-Flux-Provider` and `X-Flux-Failover` are always true.
 - Every attempt is a child span `router.attempt` with `provider`, `outcome`, `ttft_ms`.
 
+## 3.6a Cache-aware hedged requests (D28, opt-in, off by default)
+When `FLUX_HEDGE_ENABLED=1`, `Route` dispatches to a concurrent path `routeHedged`; otherwise it runs the unchanged sequential loop above byte-for-byte. The hedged path consumes each candidate's `Breaker.Allow()` exactly once (like the sequential loop), starts the primary, and after a delay may start **one** hedge on the next eligible provider. The delay is a percentile of the primary's observed TTFT, picked by prefix warmth (warm→p99, cold→p95); before `min_samples` it uses the operator static delay, and if none is set hedging stays off. A rolling budget caps the hedge rate. The first attempt to emit a **content-bearing** first event wins; the loser's context is cancelled and reaped (no goroutine/stream leak). Pre-first-byte failures fail over exactly as the sequential path does, preserving all-429 → 429.
+
+```mermaid
+sequenceDiagram
+  participant C as client
+  participant G as gateway (routeHedged)
+  participant P1 as primary
+  participant P2 as backup (hedge)
+  C->>G: POST /v1/chat/completions
+  G->>P1: Stream (primary, Allow() consumed)
+  Note over G: warm? p99 : p95 delay timer starts
+  alt primary first byte before delay
+    P1-->>G: first content event
+    Note over G: no hedge fired (X-Flux-Hedged absent)
+    G-->>C: stream primary
+  else delay elapses (budget ok, breaker closed)
+    G->>P2: Stream (hedge, Allow() consumed)
+    P2-->>G: first content event (wins)
+    G--xP1: cancel loser ctx, reap
+    Note over G: X-Flux-Hedged: 1, winner=backup
+    G-->>C: stream backup
+  end
+```
+Headers: `X-Flux-Hedged: 1` and `X-Flux-Hedge-Winner` are set only when a hedge fired. Spans: `router.hedge` (`fired`, `warm`, `delay_ms`, `suppressed`) and `router.hedge.reap` (`cancel_latency_ms`). Warmth is recorded asynchronously to Redis (`flux:serve:{prefix}` = winning provider, TTL = warm window) by the HTTP layer after each route; the router's `WarmOracle` reads it. Mock-only in v1 (quota); see the hedge-sweep results in `evals/results/hedge-sweep.jsonl`.
+
 ## 3.7 Tool selection strategies (D1)
 | Strategy | When retrieval runs | Tools sent to model | Cache behavior |
 |---|---|---|---|

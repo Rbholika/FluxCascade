@@ -25,6 +25,14 @@ type Profile struct {
 	ExtraTTFTMs   int
 	PMidstreamCut float64
 	Window        int
+
+	// Tail latency (D28 hedge-sweep): on a PTTFTTail fraction of active calls, add
+	// TailTTFTMs before the first event. This models a provider that is usually
+	// fast but has a heavy TTFT tail — the exact case a hedge is meant to cover.
+	// Separate from ExtraTTFTMs (which delays EVERY active call); the tail is
+	// synthetic and labelled as such in sweep output.
+	PTTFTTail  float64
+	TailTTFTMs int
 }
 
 // Provider wraps an inner Provider and injects faults per a Profile. A seeded
@@ -52,7 +60,7 @@ func (p *Provider) Wire() canonical.WireFormat { return p.inner.Wire() }
 // injected by wrapping the stream so it errors after the first event — which is
 // exactly the "no failover after the first byte" case the router must handle.
 func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider.EventStream, error) {
-	active, r429, cut := p.roll()
+	active, r429, cut, tail := p.roll()
 
 	if active && r429 {
 		// Same error type as a real 429, so the breaker counts it identically.
@@ -60,10 +68,15 @@ func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider
 	}
 
 	// Extra TTFT delay before opening the upstream, respecting cancellation —
-	// this is what trips the router's TTFT SLA and forces a failover.
-	if active && p.prof.ExtraTTFTMs > 0 {
+	// this is what trips the router's TTFT SLA and forces a failover. The tail
+	// component fires on only a fraction of calls (D28 hedge-sweep).
+	delayMs := p.prof.ExtraTTFTMs
+	if active && tail {
+		delayMs += p.prof.TailTTFTMs
+	}
+	if active && delayMs > 0 {
 		select {
-		case <-time.After(time.Duration(p.prof.ExtraTTFTMs) * time.Millisecond):
+		case <-time.After(time.Duration(delayMs) * time.Millisecond):
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -81,17 +94,19 @@ func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider
 
 // roll advances the deterministic RNG once per call and decides which faults
 // fire. It holds the lock so concurrent calls see a well-defined sequence.
-func (p *Provider) roll() (active, inject429, injectCut bool) {
+func (p *Provider) roll() (active, inject429, injectCut, injectTail bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls++
 	if p.prof.Window > 0 && p.calls > p.prof.Window {
-		return false, false, false
+		return false, false, false, false
 	}
-	// Always draw both so the RNG stream doesn't depend on short-circuiting.
+	// Always draw every die so the RNG stream doesn't depend on short-circuiting.
+	// The tail draw is appended LAST so existing 429/cut sequences are unchanged.
 	d429 := p.rng.Float64()
 	dcut := p.rng.Float64()
-	return true, d429 < p.prof.P429, dcut < p.prof.PMidstreamCut
+	dtail := p.rng.Float64()
+	return true, d429 < p.prof.P429, dcut < p.prof.PMidstreamCut, dtail < p.prof.PTTFTTail
 }
 
 // cutStream forwards the first event, then returns an upstream error — a

@@ -1,0 +1,517 @@
+package router
+
+import (
+	"context"
+	"errors"
+	"io"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/telemetry"
+)
+
+func isEOF(err error) bool { return errors.Is(err, io.EOF) }
+
+// D28 · cache-aware hedged requests. This file holds the OPT-IN concurrent path
+// only; with hedging off, Router.Route never calls anything here and runs the
+// unchanged sequential loop in router.go. See docs/06-DECISIONS.md D28.
+
+// The hedge delay is a percentile of the primary's observed TTFT, chosen by the
+// prefix's cache warmth: a warm prefix is already fast so only its own far tail
+// should pay (p99); a cold/unknown prefix uses p95 (Dean & Barroso).
+const (
+	warmPercentile = 99.0
+	coldPercentile = 95.0
+)
+
+// WarmOracle answers whether the primary provider served this prefix_hash within
+// that provider's prompt-cache TTL (D28). Implemented by the HTTP layer over the
+// session store; nil here means "always cold".
+type WarmOracle interface {
+	Warm(ctx context.Context, prefixHash, provider string) bool
+}
+
+// HedgeOptions configure D28. The zero value (Enabled false) is off: the router
+// is then byte-for-byte today's sequential router.
+type HedgeOptions struct {
+	Enabled      bool          // FLUX_HEDGE_ENABLED
+	Budget       float64       // FLUX_HEDGE_BUDGET: max fraction of routes hedged in the window; <=0 disables
+	BudgetWindow int           // rolling window size (default 200)
+	MinSamples   int           // FLUX_HEDGE_MIN_SAMPLES: TTFT samples per key before percentile delay
+	StaticDelay  time.Duration // operator fallback before min samples; 0 => no hedging until samples exist
+	SkipWarm     bool          // warm prefix suppresses hedging entirely (skip-when-warm arm)
+	Oracle       WarmOracle    // nil => everything cold
+}
+
+// HedgePlan is the per-request hedge input the HTTP layer attaches to the
+// context: the compiled prefix hash, used for warmth lookup. (The gateway is
+// model-agnostic — each provider candidate pins its own model in config — so the
+// estimator keys on provider + warmth, not model.)
+type HedgePlan struct {
+	PrefixHash string
+}
+
+type hedgePlanKey struct{}
+
+// WithHedgePlan attaches a HedgePlan to ctx (HTTP layer → router).
+func WithHedgePlan(ctx context.Context, p HedgePlan) context.Context {
+	return context.WithValue(ctx, hedgePlanKey{}, p)
+}
+
+func hedgePlanFrom(ctx context.Context) HedgePlan {
+	if p, ok := ctx.Value(hedgePlanKey{}).(HedgePlan); ok {
+		return p
+	}
+	return HedgePlan{}
+}
+
+// hedger holds the enabled config, the per-key TTFT estimators and the rolling
+// budget. It is never nil on a Router; on() reports whether it is active.
+type hedger struct {
+	opts   HedgeOptions
+	mu     sync.Mutex
+	est    map[string]*ttftRing
+	budget *budgetWindow
+	live   int64 // in-flight attempt goroutines (leak assertion in tests)
+}
+
+func newHedger(o HedgeOptions) *hedger {
+	if !o.Enabled || o.Budget <= 0 {
+		return &hedger{} // off: on() == false
+	}
+	if o.BudgetWindow <= 0 {
+		o.BudgetWindow = 200
+	}
+	return &hedger{opts: o, est: map[string]*ttftRing{}, budget: newBudgetWindow(o.BudgetWindow, o.Budget)}
+}
+
+func (h *hedger) on() bool { return h != nil && h.opts.Enabled }
+
+func (h *hedger) warm(ctx context.Context, plan HedgePlan, primary string) bool {
+	return h.opts.Oracle != nil && plan.PrefixHash != "" && h.opts.Oracle.Warm(ctx, plan.PrefixHash, primary)
+}
+
+func hedgeKey(provider string, warm bool) string {
+	w := "cold"
+	if warm {
+		w = "warm"
+	}
+	return provider + "|" + w
+}
+
+// delay returns the hedge delay for a key and whether hedging may proceed. Once
+// the key has >= MinSamples TTFT samples it uses the warm/cold percentile;
+// before that it uses the operator static delay, and if none is set returns
+// ok=false so hedging stays off (never hedge on a guessed delay).
+func (h *hedger) delay(key string, warm bool) (time.Duration, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	need := h.opts.MinSamples
+	if need < 1 {
+		need = 1
+	}
+	if ring := h.est[key]; ring != nil && ring.count >= need {
+		p := coldPercentile
+		if warm {
+			p = warmPercentile
+		}
+		return ring.percentile(p), true
+	}
+	if h.opts.StaticDelay > 0 {
+		return h.opts.StaticDelay, true
+	}
+	return 0, false
+}
+
+func (h *hedger) record(key string, ttft time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ring := h.est[key]
+	if ring == nil {
+		ring = newTTFTRing(256)
+		h.est[key] = ring
+	}
+	ring.add(ttft)
+}
+
+// ttftRing is a fixed-size ring of recent TTFT samples with a nearest-rank
+// percentile. Not about the clock — just a bounded recent-sample window.
+type ttftRing struct {
+	buf   []time.Duration
+	idx   int
+	count int
+	size  int
+}
+
+func newTTFTRing(size int) *ttftRing { return &ttftRing{buf: make([]time.Duration, size), size: size} }
+
+func (r *ttftRing) add(d time.Duration) {
+	r.buf[r.idx] = d
+	r.idx = (r.idx + 1) % r.size
+	if r.count < r.size {
+		r.count++
+	}
+}
+
+func (r *ttftRing) percentile(p float64) time.Duration {
+	if r.count == 0 {
+		return 0
+	}
+	s := make([]time.Duration, r.count)
+	copy(s, r.buf[:r.count])
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	rank := int(p/100.0*float64(r.count)+0.9999) - 1
+	if rank < 0 {
+		rank = 0
+	}
+	if rank >= r.count {
+		rank = r.count - 1
+	}
+	return s[rank]
+}
+
+// budgetWindow caps the fraction of routes that may hedge, over a rolling window
+// of the last `size` routes. allow() is checked before firing; record() logs the
+// actual decision so the fraction tracks reality.
+type budgetWindow struct {
+	mu     sync.Mutex
+	ring   []bool
+	idx    int
+	filled bool
+	hedged int
+	size   int
+	limit  int
+}
+
+func newBudgetWindow(size int, frac float64) *budgetWindow {
+	limit := int(frac * float64(size))
+	if limit < 1 {
+		limit = 1 // always allow at least an occasional hedge
+	}
+	return &budgetWindow{ring: make([]bool, size), size: size, limit: limit}
+}
+
+func (b *budgetWindow) allow() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hedged < b.limit
+}
+
+func (b *budgetWindow) record(hedged bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.filled && b.ring[b.idx] {
+		b.hedged--
+	}
+	b.ring[b.idx] = hedged
+	if hedged {
+		b.hedged++
+	}
+	b.idx++
+	if b.idx == b.size {
+		b.idx = 0
+		b.filled = true
+	}
+}
+
+// isContentBearing reports whether an event is a real first "byte" for the race:
+// a non-empty text delta, a tool call, or usage. An empty role-only opener is
+// read through until one of these arrives (D28 first-event definition).
+func isContentBearing(ev canonical.Event) bool {
+	switch ev.Type {
+	case canonical.EventTextDelta:
+		return ev.Text != ""
+	case canonical.EventToolCall, canonical.EventUsage:
+		return true
+	default:
+		return false
+	}
+}
+
+// attemptResult is one candidate's outcome in the race. On success es is the
+// live stream (the caller owns it and cancels via peekStream); on failure the
+// goroutine has already cancelled its own context and closed the stream.
+type attemptResult struct {
+	cand *Candidate
+	es   provider.EventStream
+	buf  []canonical.Event // events read up to and including the first content-bearing one
+	eof  bool
+	err  error
+	ttft time.Duration
+}
+
+// startAttempt launches one candidate's Stream + read-until-content in a
+// goroutine, reporting exactly one result on out (buffered by the caller so the
+// send never blocks even after a winner is chosen). It returns the attempt's
+// cancel so the caller can stop a loser; the goroutine self-cancels on failure.
+// live goroutines are counted for the no-leak assertion in tests.
+func (r *Router) startAttempt(ctx context.Context, req *canonical.Request, cand *Candidate, out chan<- attemptResult) context.CancelFunc {
+	actx, cancel := context.WithCancel(ctx)
+	atomic.AddInt64(&r.hedge.live, 1)
+	start := time.Now()
+	go func() {
+		defer atomic.AddInt64(&r.hedge.live, -1)
+		es, err := cand.Provider.Stream(actx, req)
+		if err != nil {
+			cancel()
+			out <- attemptResult{cand: cand, err: err}
+			return
+		}
+		buf, eof, ferr := r.readUntilContent(actx, es, start)
+		if ferr != nil {
+			cancel()
+			_ = es.Close()
+			out <- attemptResult{cand: cand, err: ferr}
+			return
+		}
+		out <- attemptResult{cand: cand, es: es, buf: buf, eof: eof, ttft: time.Since(start)}
+	}()
+	return cancel
+}
+
+// readUntilContent reads the TTFT-bounded first event (via waitFirst) and, if it
+// is an empty opener, keeps reading until the first content-bearing event, an
+// EOF or an error. It returns the buffered prefix so peekStream can replay it.
+func (r *Router) readUntilContent(ctx context.Context, es provider.EventStream, start time.Time) ([]canonical.Event, bool, error) {
+	first, ferr, eof := r.waitFirst(ctx, es, start)
+	if ferr != nil {
+		return nil, false, ferr
+	}
+	if eof {
+		return nil, true, nil
+	}
+	buf := []canonical.Event{first}
+	last := first
+	for !isContentBearing(last) {
+		ev, err := es.Next(ctx)
+		if err != nil {
+			if isEOF(err) {
+				return buf, true, nil
+			}
+			return buf, false, err
+		}
+		buf = append(buf, ev)
+		last = ev
+	}
+	return buf, false, nil
+}
+
+// startedAttempt tracks one launched attempt so the winner can reap the losers.
+type startedAttempt struct {
+	cand   *Candidate
+	cancel context.CancelFunc
+}
+
+// routeHedged is the D28 concurrent path. It consumes each candidate's breaker
+// Allow() exactly once (like the sequential loop), starts the primary, and after
+// `delay` may start one hedge on the next eligible provider (subject to budget).
+// The first attempt to produce a content-bearing first event wins; the losers
+// are cancelled and reaped. On pre-first-byte failures it fails over to the next
+// eligible candidate, preserving the all-429 → 429 aggregation.
+func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provider.EventStream, Result, error) {
+	h := r.hedge
+	out := make(chan attemptResult, len(r.candidates)) // buffered for every candidate
+	var attempts []string
+	var started []startedAttempt
+
+	cursor := 0
+	nextAllowed := func() *Candidate {
+		for cursor < len(r.candidates) {
+			c := &r.candidates[cursor]
+			cursor++
+			if c.Breaker.Allow() {
+				return c
+			}
+			attempts = append(attempts, c.name+":breaker_open")
+			spanOutcome(ctx, c.name, "breaker_open")
+		}
+		return nil
+	}
+	launch := func(c *Candidate) {
+		cancel := r.startAttempt(ctx, req, c, out)
+		started = append(started, startedAttempt{cand: c, cancel: cancel})
+	}
+
+	primary := nextAllowed()
+	if primary == nil { // every candidate's breaker was open
+		return nil, Result{Failover: len(attempts), Attempts: join(attempts)}, ErrAllProvidersFailed
+	}
+
+	plan := hedgePlanFrom(ctx)
+	warm := h.warm(ctx, plan, primary.name)
+	delay, canHedge := h.delay(hedgeKey(primary.name, warm), warm)
+	hasSecond := false
+	for j := cursor; j < len(r.candidates); j++ {
+		if r.candidates[j].Breaker.Snapshot().State != "open" { // non-consuming peek
+			hasSecond = true
+			break
+		}
+	}
+	// skip-when-warm arm: a warm prefix is already cache-fast, so don't spend a
+	// hedge on it at all (D28 rejected-alternative made a togglable arm).
+	hedgeOn := canHedge && hasSecond && !(warm && h.opts.SkipWarm)
+
+	launch(primary)
+	pending := 1
+
+	var timerC <-chan time.Time
+	if hedgeOn {
+		t := time.NewTimer(delay)
+		defer t.Stop()
+		timerC = t.C
+	} else if h.budget != nil {
+		h.budget.record(false) // this route did not hedge
+	}
+
+	fired := false
+	suppress := ""
+	decided := !hedgeOn // whether the hedge decision has been made/emitted
+
+	// 429 aggregation across every real attempt (mirrors the sequential tail).
+	attempted, rateLimited := 0, 0
+	var maxRA time.Duration
+	consumed := 0
+
+	for pending > 0 {
+		select {
+		case <-timerC:
+			timerC = nil // fire once
+			if !h.budget.allow() {
+				h.budget.record(false)
+				suppress = "budget"
+			} else if tgt := nextAllowed(); tgt == nil {
+				h.budget.record(false)
+				suppress = "no_target"
+			} else {
+				h.budget.record(true)
+				launch(tgt)
+				pending++
+				fired = true
+			}
+			decided = true
+			emitHedgeSpan(ctx, fired, suppress, delay, warm)
+
+		case res := <-out:
+			pending--
+			consumed++
+			if res.err != nil {
+				if ctx.Err() != nil { // client went away
+					reap(started, nil, out, pending)
+					return nil, Result{Failover: len(attempts), Attempts: join(attempts), Hedged: fired}, ctx.Err()
+				}
+				attempted++
+				if !isBreakerFailure(res.err) { // 4xx request fault: hard reject, no failover
+					attempts = append(attempts, res.cand.name+":rejected")
+					spanOutcome(ctx, res.cand.name, "rejected")
+					reap(started, nil, out, pending)
+					return nil, Result{Failover: len(attempts), Attempts: join(attempts), Hedged: fired}, res.err
+				}
+				outcome := outcomeFor(res.err)
+				ra := retryAfterOf(res.err)
+				res.cand.Breaker.Failure(ra)
+				if errors.Is(res.err, provider.ErrRateLimited) {
+					rateLimited++
+					if ra > maxRA {
+						maxRA = ra
+					}
+				}
+				attempts = append(attempts, res.cand.name+":"+outcome)
+				spanOutcome(ctx, res.cand.name, outcome)
+				if pending == 0 { // nothing else racing: fail over to the next eligible
+					if nxt := nextAllowed(); nxt != nil {
+						launch(nxt)
+						pending++
+					}
+				}
+				continue
+			}
+			// Winner: first content-bearing event (point of no return, D11).
+			res.cand.Breaker.Success()
+			attempts = append(attempts, res.cand.name+":ok")
+			spanOutcome(ctx, res.cand.name, "ok")
+			h.record(hedgeKey(res.cand.name, warm), res.ttft)
+			if !decided {
+				emitHedgeSpan(ctx, fired, suppress, delay, warm)
+			}
+			winnerCancel := cancelFor(started, res.cand)
+			go reap(started, res.cand, out, pending) // cancel + drain losers, measure cancel latency
+			ps := &peekStream{inner: res.es, cancel: winnerCancel, eof: res.eof, buf: res.buf}
+			return ps, Result{Provider: res.cand.name, Failover: len(attempts) - 1, Attempts: join(attempts), Hedged: fired}, nil
+		}
+	}
+
+	// No winner: every attempt failed before the first byte.
+	if !decided {
+		emitHedgeSpan(ctx, fired, suppress, delay, warm)
+	}
+	if attempted > 0 && rateLimited == attempted {
+		return nil, Result{Failover: len(attempts), Attempts: join(attempts), Hedged: fired}, provider.NewRateLimited(maxRA)
+	}
+	return nil, Result{Failover: len(attempts), Attempts: join(attempts), Hedged: fired}, ErrAllProvidersFailed
+}
+
+// cancelFor returns the cancel func of the started attempt for cand.
+func cancelFor(started []startedAttempt, cand *Candidate) context.CancelFunc {
+	for _, s := range started {
+		if s.cand == cand {
+			return s.cancel
+		}
+	}
+	return func() {}
+}
+
+// reap cancels every started attempt except the winner, then drains the
+// remaining in-flight results (they arrive once their context is cancelled) so
+// no goroutine or stream leaks, recording the worst cancel latency on a span.
+// `remaining` is the number of results not yet consumed by the caller.
+func reap(started []startedAttempt, winner *Candidate, out <-chan attemptResult, remaining int) {
+	cancelAt := time.Now()
+	for _, s := range started {
+		if s.cand != winner {
+			s.cancel()
+		}
+	}
+	var worst time.Duration
+	for i := 0; i < remaining; i++ {
+		res := <-out
+		if d := time.Since(cancelAt); d > worst {
+			worst = d
+		}
+		if res.es != nil { // a loser that had also produced a stream
+			_ = res.es.Close()
+		}
+	}
+	if winner != nil && remaining > 0 {
+		_, span := telemetry.Tracer().Start(context.Background(), "router.hedge.reap")
+		span.SetAttributes(attribute.Int64("flux.hedge.cancel_latency_ms", worst.Milliseconds()))
+		span.End()
+	}
+}
+
+func spanOutcome(ctx context.Context, name, outcome string) {
+	_, span := telemetry.Tracer().Start(ctx, "router.attempt")
+	span.SetAttributes(
+		attribute.String("flux.provider", name),
+		attribute.String("flux.outcome", outcome),
+	)
+	span.End()
+}
+
+func emitHedgeSpan(ctx context.Context, fired bool, suppress string, delay time.Duration, warm bool) {
+	_, span := telemetry.Tracer().Start(ctx, "router.hedge")
+	span.SetAttributes(
+		attribute.Bool("flux.hedge.fired", fired),
+		attribute.Bool("flux.hedge.warm", warm),
+		attribute.Int64("flux.hedge.delay_ms", delay.Milliseconds()),
+	)
+	if suppress != "" {
+		span.SetAttributes(attribute.String("flux.hedge.suppressed", suppress))
+	}
+	span.End()
+}

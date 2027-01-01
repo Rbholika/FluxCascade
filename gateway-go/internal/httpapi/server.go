@@ -56,26 +56,36 @@ type Deps struct {
 	Compiler  *compiler.Compiler
 	Offloader *offload.Offloader
 	DerefLoop *deref.Loop
+	// ServeStore records which provider served a compiled prefix, for D28 warmth.
+	// nil disables recording (hedging then treats every prefix as cold).
+	ServeStore ServeStore
+}
+
+// ServeStore is the D28 warmth-recording half of the session store (the read
+// half, ServedBy, is consumed by the router's WarmOracle in cmd/gateway).
+type ServeStore interface {
+	RecordServe(ctx context.Context, prefixHash, provider string, ttl time.Duration) error
 }
 
 // Server owns the HTTP server and its dependencies.
 type Server struct {
-	cfg     *config.Config
-	log     *slog.Logger
-	rtr     *router.Router
-	sel     *toolsel.Selector
-	comp    *compiler.Compiler
-	off     *offload.Offloader
-	loop    *deref.Loop
-	mux     *http.ServeMux
-	ready   []ReadyCheck
-	httpSrv *http.Server
+	cfg        *config.Config
+	log        *slog.Logger
+	rtr        *router.Router
+	sel        *toolsel.Selector
+	comp       *compiler.Compiler
+	off        *offload.Offloader
+	loop       *deref.Loop
+	serveStore ServeStore
+	mux        *http.ServeMux
+	ready      []ReadyCheck
+	httpSrv    *http.Server
 }
 
 // New wires the mux, middleware chain and http.Server. It does not listen.
 func New(cfg *config.Config, log *slog.Logger, d Deps) *Server {
 	s := &Server{cfg: cfg, log: log, rtr: d.Router, sel: d.Selector, comp: d.Compiler,
-		off: d.Offloader, loop: d.DerefLoop, mux: http.NewServeMux()}
+		off: d.Offloader, loop: d.DerefLoop, serveStore: d.ServeStore, mux: http.NewServeMux()}
 	s.routes()
 	s.httpSrv = &http.Server{
 		Addr:    cfg.ListenAddr,

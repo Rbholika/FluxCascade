@@ -41,12 +41,14 @@ type Options struct {
 	BreakerFailures int
 	BreakerCooldown time.Duration
 	Clock           breaker.Clock
+	Hedge           HedgeOptions // D28; zero value = off (identical to today)
 }
 
 // Router routes a request to a candidate provider, in priority order.
 type Router struct {
 	candidates []Candidate
 	ttftSLA    time.Duration
+	hedge      *hedger // D28; never nil (off when not enabled)
 }
 
 // New builds a router over the given providers in priority order, with default
@@ -70,7 +72,7 @@ func NewWithOptions(opts Options, providers ...provider.Provider) *Router {
 	for i, p := range providers {
 		cs[i] = Candidate{Provider: p, name: p.Name(), Breaker: breaker.New(failures, cooldown, opts.Clock)}
 	}
-	return &Router{candidates: cs, ttftSLA: opts.TTFTSLA}
+	return &Router{candidates: cs, ttftSLA: opts.TTFTSLA, hedge: newHedger(opts.Hedge)}
 }
 
 // Result is the routing outcome surfaced to the HTTP layer as X-Flux-* headers.
@@ -78,6 +80,7 @@ type Result struct {
 	Provider string // provider that served the first event
 	Failover int    // number of prior attempts that failed or were skipped
 	Attempts string // e.g. "mock-openai:ttft_timeout,mock-anthropic:ok"
+	Hedged   bool   // a hedge request was fired for this route (D28)
 }
 
 // Snapshots returns each provider's breaker state (for GET /debug/breakers).
@@ -99,16 +102,41 @@ func (r *Router) Route(ctx context.Context, req *canonical.Request) (provider.Ev
 	if len(r.candidates) == 0 {
 		return nil, Result{}, errors.New("router: no providers configured")
 	}
-	var attempts []string
+	// Hedging (D28) is a separate, opt-in concurrent path. When it is off — the
+	// default — the router runs exactly today's sequential failover loop below,
+	// byte for byte. routeHedged falls back to routeSequential for anything it
+	// can't or shouldn't hedge, so the sequential code stays the single source of
+	// failover / all-429 behaviour.
+	if r.hedge.on() {
+		return r.routeHedged(ctx, req)
+	}
+	return r.routeSequential(ctx, req, r.candidates, seqSeed{})
+}
+
+// seqSeed lets routeHedged resume the sequential loop over the remaining
+// candidates while preserving the 429-aggregation and attempts trail it had
+// already accumulated (so all-429 → 429 still holds across a hedge + fallback).
+type seqSeed struct {
+	attempts      []string
+	attempted     int
+	rateLimited   int
+	maxRetryAfter time.Duration
+}
+
+// routeSequential is the original Route loop, unchanged in behaviour. It runs
+// over cands (normally all candidates) seeded with any attempts a prior hedge
+// phase already made.
+func (r *Router) routeSequential(ctx context.Context, req *canonical.Request, cands []Candidate, seed seqSeed) (provider.EventStream, Result, error) {
+	attempts := seed.attempts
 	// Track whether EVERY attempt we actually made failed with a 429, and the
 	// longest Retry-After seen. If so, the aggregate failure is a rate limit, not a
 	// generic outage — the gateway returns 429 (+ Retry-After) rather than a 503
 	// all_providers_failed, so a client can pace and retry (STEP-17). A breaker_open
 	// candidate is not an attempt, so it neither sets nor clears this.
-	attempted, rateLimited := 0, 0
-	var maxRetryAfter time.Duration
+	attempted, rateLimited := seed.attempted, seed.rateLimited
+	maxRetryAfter := seed.maxRetryAfter
 
-	for _, cand := range r.candidates {
+	for _, cand := range cands {
 		if !cand.Breaker.Allow() {
 			attempts = append(attempts, cand.name+":breaker_open")
 			_, span := telemetry.Tracer().Start(ctx, "router.attempt")
@@ -197,8 +225,7 @@ func (r *Router) Route(ctx context.Context, req *canonical.Request) (provider.Ev
 
 		ps := &peekStream{inner: es, cancel: cancel, eof: eof}
 		if !eof {
-			ev := first
-			ps.first = &ev
+			ps.buf = []canonical.Event{first}
 		}
 		return ps, Result{Provider: cand.name, Failover: len(attempts) - 1, Attempts: join(attempts)}, nil
 	}
@@ -291,19 +318,21 @@ func join(attempts []string) string {
 	return out
 }
 
-// peekStream replays one already-read first event, then delegates to inner.
-// Close cancels the attempt context, releasing the upstream connection.
+// peekStream replays already-read event(s), then delegates to inner. The buffer
+// is one event on the sequential path; on the hedge path it may hold an empty
+// opener read through before the first content-bearing event (D28). Close
+// cancels the attempt context, releasing the upstream connection.
 type peekStream struct {
 	inner  provider.EventStream
-	first  *canonical.Event
+	buf    []canonical.Event
 	eof    bool
 	cancel context.CancelFunc
 }
 
 func (p *peekStream) Next(ctx context.Context) (canonical.Event, error) {
-	if p.first != nil {
-		ev := *p.first
-		p.first = nil
+	if len(p.buf) > 0 {
+		ev := p.buf[0]
+		p.buf = p.buf[1:]
 		return ev, nil
 	}
 	if p.eof {

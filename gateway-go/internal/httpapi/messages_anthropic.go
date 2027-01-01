@@ -31,6 +31,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeAnthropicError(w, apiErr.status, anthErrorType(apiErr.status), apiErr.msg)
 		return
 	}
+	r = withHedgePlan(r, pr) // D28: carry prefix hash + model for the hedged path
 	s.serveMessagesWithLoop(r, w, pr)
 }
 
