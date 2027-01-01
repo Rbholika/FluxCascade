@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 from fluxbench import (
+    budget,
     ollama_log,
     stats,  # evals/ (this file's dir) is on sys.path when run as a script
 )
@@ -143,6 +144,81 @@ def _split(rows: list[dict]) -> tuple[list[dict], int, int]:
     return scored, excl, inf
 
 
+# ---- revised-after-run scoring (STEP-17, post-hoc, labeled in docs) ---------
+# The headline tables use _split (the PRE-REGISTERED scoring declared before the
+# run). Two failures found on inspection were neither a wrong selection nor a real
+# completion, so after the run we also exclude them — always labeled "revised after
+# run (reason: …)", never silently folded into the pre-registered number.
+
+def _pipeline_error(r: dict) -> bool:
+    """Empty/malformed upstream body: the task got no usable model turn at all (no
+    tokens in either direction but an error was recorded). Scoring it F1/completion=0
+    would blame the model for a transport cut, so it is excluded and counted."""
+    return bool(r.get("errors")) and not r.get("input_tokens") and not r.get("output_tokens")
+
+
+def _cap_truncated(r: dict) -> bool:
+    """A single-turn row whose output hit the provider max_tokens cap. The loop only
+    flags truncated_output on finish_reason=length; gpt-oss can exhaust the cap with
+    reasoning and return another reason, so that detector misses it. output_tokens is
+    a row-level SUM across turns, so this is only safe to read on single-turn rows
+    (where the sum is that one turn); multi-turn totals legitimately exceed the
+    per-turn cap. Excluded and counted, not a model miss."""
+    up = r.get("upstream", "")
+    if up not in budget.PROVIDER_MAX_TOKENS or r.get("turns") != 1:
+        return False
+    return int(r.get("output_tokens") or 0) >= budget.provider_max_tokens(up)
+
+
+def _revised(rows: list[dict]) -> tuple[list[dict], collections.Counter]:
+    """Scored rows after ALSO applying the post-hoc exclusions, with a reason count.
+    Pre-registered exclusions apply first (via _split)."""
+    scored, _e, _i = _split(rows)
+    counts: collections.Counter = collections.Counter()
+    keep = []
+    for r in scored:
+        if _pipeline_error(r):
+            counts["pipeline_error"] += 1
+        elif _cap_truncated(r):
+            counts["cap_truncated"] += 1
+        else:
+            keep.append(r)
+    return keep, counts
+
+
+def _rate_line(scored: list[dict], metric: str) -> str:
+    """'value [wilson] (N=.., F1mean=..)' for a set of scored rows. metric is 'f1'
+    (exact-match rate of F1>=0.999) or 'success' (completion)."""
+    if not scored:
+        return "N=0"
+    if metric == "f1":
+        k = sum(1 for x in scored if x.get("f1", 0.0) >= 0.999)
+        extra = f", F1mean={stats.mean([x.get('f1', 0.0) for x in scored]):.3f}"
+    else:
+        k = sum(1 for x in scored if x.get("success"))
+        extra = ""
+    w = stats.rate(k, len(scored))
+    return (f"{w['value']:.2f} [{w['wilson95'][0]:.2f}, {w['wilson95'][1]:.2f}] "
+            f"(N={len(scored)}{extra})")
+
+
+def _revision_notes(scn: str, rows_by: dict[str, list[dict]], metric: str) -> list[str]:
+    """Labeled pre-registered-vs-revised lines for a scenario's conditions, only where
+    a post-hoc exclusion actually changed the set."""
+    lines: list[str] = []
+    for cond, rows in _by_condition(rows_by.get(scn, [])).items():
+        keep, counts = _revised(rows)
+        posthoc = counts["pipeline_error"] + counts["cap_truncated"]
+        if not posthoc:
+            continue
+        pre_scored, _e, _i = _split(rows)
+        reason = ", ".join(f"{n}×{name}" for name, n in sorted(counts.items()) if n)
+        lines.append(
+            f"- `{scn}:{cond}` — **pre-registered** {_rate_line(pre_scored, metric)}; "
+            f"**revised after run** {_rate_line(keep, metric)} (reason: excludes {reason}).")
+    return lines
+
+
 def table_a(files, rows_by) -> str:
     """Retrieval modes (recall@5/MRR) + selection F1 (M2) with N, exact-match rate
     and its 95% Wilson interval. Rate-limited / infeasible rows are excluded with a
@@ -174,6 +250,24 @@ def table_a(files, rows_by) -> str:
             out.append(f"| {scn}:{cond} | – | – | {f1:.3f} | {f1e:.3f} | "
                        f"{w['value']:.2f} [{w['wilson95'][0]:.2f}, {w['wilson95'][1]:.2f}] | "
                        f"{len(scored)} | {excl} | {_upstream_label(scored)} |")
+    notes = _revision_notes("select-full-vs-rag", rows_by, "f1")
+    if notes:
+        out += ["", ("_M2 selection rows above are **pre-registered** scoring. "
+                "Revised-after-run adjustments (post-hoc, labeled):_"), *notes]
+        # Token reduction = mean full_catalog input / mean per_task input, per_task
+        # mean taken over the REVISED set (pipeline-error row carries 0 input tokens
+        # and would deflate the mean). Both means computed from the rows (D8).
+        byc = _by_condition(rows_by.get("select-full-vs-rag", []))
+        full = [r["input_tokens"] for r in byc.get("full_catalog", [])]
+        per_all = byc.get("per_task", [])
+        per_rev = [r["input_tokens"] for r in per_all if not _pipeline_error(r)]
+        per_inc = [r["input_tokens"] for r in per_all]
+        if full and per_rev and per_inc:
+            fm, pr, pi = stats.mean(full), stats.mean(per_rev), stats.mean(per_inc)
+            out.append(
+                f"- token reduction = mean(full_catalog input {fm:.0f}) / "
+                f"mean(per_task input {pr:.0f}, N={len(per_rev)} excl. pipeline-error row) = "
+                f"**{fm/pr:.0f}×** (incl. the 0-token row: {fm/pi:.0f}×).")
     return "\n".join(out)
 
 
@@ -235,6 +329,10 @@ def table_d(files, rows_by) -> str:
             out.append(f"| {scn}:{cond} | {r['value']:.2f} | "
                        f"[{r['wilson95'][0]:.2f}, {r['wilson95'][1]:.2f}] | {len(scored)} | "
                        f"{excl} | {_upstream_label(scored)} |")
+    m6_notes = _revision_notes("real-free-tier", rows_by, "success")
+    if m6_notes:
+        out += ["", ("_M6 completion rows above are **pre-registered** scoring. "
+                "Revised-after-run adjustments (post-hoc, labeled):_"), *m6_notes]
     # failover tax (mock failover-tax + real-failover-tax). N = tasks per cache state.
     for scn in ("failover-tax", "real-failover-tax"):
         ft = rows_by.get(scn, [])
@@ -275,8 +373,9 @@ def table_d(files, rows_by) -> str:
                        f"{tax_ms['cold']-tax_ms['warm']:.1f} | – | {n_pair} | ollama |")
         wm = [r["failover"].get("warmup_ms") for r in ft if r["failover"].get("warmup_ms") is not None]
         if wm:
-            out.append(f"\n_Model warm-up excluded from the pairs: warmup_ms={wm[0]:.1f} "
-                       f"(first Ollama load, measured separately)._")
+            out.append(f"\n_Excluded from the pairs — warm-up request total: warmup_ms={wm[0]:.1f} "
+                       f"(one unrelated request, includes ~4.5 s model load per the log's "
+                       f"'llama-server started in 4.53 seconds'; not a per-request cost)._")
     return "\n".join(out)
 
 

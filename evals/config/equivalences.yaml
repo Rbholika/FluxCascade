@@ -50,3 +50,15 @@ groups:
     members: [github-archived__search_users, github-official__search_users]
   - id: gh:update_pull_request_branch
     members: [github-archived__update_pull_request_branch, github-official__update_pull_request_branch]
+
+# answer_contains equivalence (STEP-17, added post-hoc after the first real run).
+# FORMATTING VARIANTS ONLY: a different surface form of the SAME literal fact (a
+# hyphen vs a space, a shorthand vs its spelled-out form). Never a semantic or
+# paraphrase match, and never an LLM judge (D20). An answer_contains assertion
+# passes if the gold text OR any variant in its group is a case-insensitive
+# substring of the answer. Every group here is listed in docs/progress/STEP-17.md.
+# These change no published number (stored result rows keep no answer text, so they
+# cannot be re-scored); they take effect on the next real run.
+answer_variants:
+  - [p95, "95th percentile"]          # offload_logs: latency metric, same value
+  - ["INC-42", "INC 42", INC42]       # summarize_incident: incident id, same id

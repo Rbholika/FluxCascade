@@ -134,6 +134,21 @@ def test_check_assertions():
     assert not _check({"kind": "answer_contains", "text": "missing"}, w, "nope")
 
 
+def test_answer_contains_formatting_variant_equivalence():
+    """answer_contains accepts a listed FORMATTING variant of the gold text (same
+    literal fact, different surface form) but still rejects an absent fact (STEP-17)."""
+    from fluxbench.datasets import equivalences
+    w = World()
+    # gold "p95" is satisfied by the spelled-out variant, and vice versa.
+    assert _check({"kind": "answer_contains", "text": "p95"}, w, "tail latency at the 95th percentile rose")
+    assert _check({"kind": "answer_contains", "text": "INC-42"}, w, "see incident INC 42 for detail")
+    # an unrelated value is still a miss — no semantic loosening.
+    assert not _check({"kind": "answer_contains", "text": "p95"}, w, "median latency rose")
+    # a target in no group reduces to the literal substring (just itself).
+    assert equivalences.answer_equivalents("root cause") == ["root cause"]
+    assert set(equivalences.answer_equivalents("p95")) == {"p95", "95th percentile"}
+
+
 # ---- task files are well-formed -------------------------------------------
 
 @pytest.mark.parametrize("path", sorted(TASKS_DIR.glob("*.json")), ids=lambda p: p.stem)

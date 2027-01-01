@@ -18,13 +18,21 @@
   never be reported as valid M7 data. Unit-tested on a snippet.
 
 ## Results (all synthetic, N=6; see docs/18 + docs/RESULTS-ANALYSIS.md)
-- **M2 selection (real Gemini):** per_task RAG F1 **0.467** vs full_catalog **0.167**
-  — ≈2.8× the F1 at ≈25× fewer prompt tokens (~1.3k vs ~32k).
-- **M6 completion (real Groq 20B):** **0.17** [0.03, 0.56] — selection often right
-  (3/6 F1=1.0), but the free 20B model rarely finishes the multi-turn task.
+Two scorings throughout: **pre-registered** (declared before the run) and **revised
+after run** (labeled, with the reason) — see §Scoring below.
+- **M2 selection (real Gemini):** per_task RAG F1 **0.467** (pre-registered, N=6) /
+  **0.560** (revised, N=5) vs full_catalog **0.167**. **No ratio claimed** — the 95%
+  Wilson intervals overlap (full_catalog [0.03, 0.56] vs per_task revised
+  [0.12, 0.77]) at N=6, so this is directional only. Prompt tokens **~21×** fewer
+  (mean full 32,177 / mean per_task 1,534 over the revised N=5; 25× if the 0-token
+  row is kept).
+- **M6 completion (real Groq 20B):** **0.17** [0.03, 0.56] (pre-registered, N=6) /
+  **0.20** [0.04, 0.62] (revised, N=5 — excludes one cap-truncated row). Selection
+  often right (3/6 F1=1.0), but the free 20B model rarely finishes the task.
 - **M7 failover tax (real Groq→Ollama):** cold−warm **prompt-eval** cache component
   **1157.3 ms**; whole-request latency Δ 3561.8 (cold) / 2109.5 (warm) ms, labelled
-  as confounded; model load 7016.9 ms excluded. Cold/warm never blended (D27).
+  as confounded; warm-up request total 7016.9 ms (includes ~4.5 s model load)
+  excluded. Cold/warm never blended (D27).
 
 ## Teach-back (3 choices, ≤3 lines each)
 1. **Separate the cache component from the speed component.** The honest M7 number
@@ -33,9 +41,11 @@
 2. **Pair the log to the rows and assert the signal.** The parser doesn't trust
    order alone: it checks each cold row reused ≤32 tokens and each warm row reused
    the whole prefix, and refuses to pair otherwise — the data validates itself.
-3. **Count real misses, don't launder them.** The 0-tool per_task row and the 1024-
-   token cap hit are kept in the numbers; only rate-limited / truncated / ctx-risk /
-   infeasible / model-unloaded rows are excluded, each with a count.
+3. **Count real misses, don't launder them — but don't blame the model for our
+   bugs either.** Pre-registered scoring keeps every row; revised-after-run excludes
+   only two kinds that were never the model's answer — a transport cut (empty body)
+   and a single-turn output that hit our own `max_tokens` cap — each labeled with a
+   count. Genuine misses (distractor tools, no tool call) stay counted in both.
 
 ## Defend-it
 - *Why is M6 so low if the gateway works?* Selection (3/6 F1=1.0) shows the gateway
@@ -45,6 +55,56 @@
   shows it directly (cold reuses ≤28 tokens, warm reuses all ~1200–2000); the N=6 is
   the spread across tasks, not evidence of the effect's existence.
 
+## Scoring: pre-registered vs revised after run
+All scoring changes below are **post-hoc**. The pre-registered numbers (the scoring
+declared before the run) stay in every table; the revised numbers are **added** and
+labeled with their reason. `analyze.py` computes both from the files (D8); no LLM
+judge is used for any primary metric (D20).
+
+**Revision rules (in `analyze._revised`):**
+- **(a) empty/malformed body = excluded pipeline error (counted).** A row with an
+  error and `in=0, out=0` got no usable model turn — a transport cut, not a model
+  answer. One row: select `per_task post_deploy_note`. M2 per_task → N=5, F1 0.560.
+- **(b) single-turn output ≥ provider `max_tokens` = cap-truncated (excluded,
+  counted).** The loop flags `truncated_output` only on `finish_reason=length`;
+  gpt-oss can exhaust the cap and return another reason, so that detector misses it.
+  Read only on single-turn rows, because `output_tokens` is a row-level SUM across
+  turns (a 7-turn total legitimately exceeds the per-turn cap). One row: real-free-
+  tier `find_pr_for_file` (1 turn, 1024 = Groq cap). M6 → N=5, 0.20 [0.04, 0.62].
+- **(c) `answer_contains` formatting-variant equivalence** (config/equivalences.yaml
+  `answer_variants`, consumed by `loop._check`). A gold answer string also matches a
+  listed formatting variant — same literal fact, different surface form. Every group
+  added:
+  - `p95` ↔ `95th percentile` (offload_logs latency metric)
+  - `INC-42` ↔ `INC 42` ↔ `INC42` (summarize_incident id)
+  Formatting only, never a paraphrase or judge (D20). This changes **no** published
+  number — the stored rows keep no answer text to re-score — and takes effect on the
+  next real run.
+
+**M6 per-task breakdown (real-free-tier, Groq `openai/gpt-oss-20b`; no row errored):**
+
+| task | turns | out tok | tools called | outcome | attribution |
+|---|---|---|---|---|---|
+| check_commit | 2 | 245 | `git__git_log` | **pass** | — |
+| find_pr_for_file | 1 | 1024 | none | fail | **cap/harness** (hit 1024 cap, no `length` flag) — excluded in revised (b) |
+| offload_logs | 7 | 2062 | grafana query tools (F1=1.0) | fail | strict `answer_contains "p95"` — equiv (c) added; else correct |
+| summarize_incident | 2 | 304 | `grafana__list_incidents` (F1=1.0) | fail | strict `answer_contains "INC-42"` — equiv (c) added; else correct |
+| post_deploy_note | 1 | 635 | none | fail | model miss (text-only, no tool call) — kept |
+| triage_5xx | 6 | 1528 | distractor tools (`metricly__…`, `datastore__…`) | fail | model selection miss (picked distractors) — kept |
+
+None of the six were **mock-arg strictness**: every tool the model actually called
+executed against the mock registry without rejection. The only harness-side factors
+were (b) the cap-detector gap and (c) strict literal `answer_contains`; both are now
+addressed without touching the pre-registered numbers.
+
+**Gemini follow-up-turn caveat (investigated in commit 3).** All 12 select rows
+errored: 11 returned `503 "all providers failed: gemini:rejected"` on the follow-up
+turn (after the tool result was sent back), 1 was the empty body in (a). The F1
+values are valid **turn-1 selection snapshots** (captured before the 503); no task
+completed on Gemini. It hits both conditions equally, so the selection comparison is
+unbiased, but the Gemini multi-turn/tool-result path is broken and is tracked for a
+fix.
+
 ## Limitations
 - **N = 6 tasks.** Every rate has a wide 95% Wilson interval; treat all of these as
   directional, not significant. Intervals for full_catalog vs per_task F1 overlap.
@@ -52,7 +112,9 @@
   total-latency deltas (and M6 generations) carry that noise; we isolate the cache
   effect via prompt-eval ms, but a controlled temp 0 run would tighten M7 total Δ.
 - **max_tokens caps.** Groq 1024 / Ollama 512 — one M6 task (`find_pr_for_file`) hit
-  the 1024 cap, which can cut a borderline completion. Recorded, not excluded.
+  the 1024 cap on a single turn. Recorded and kept in the pre-registered number;
+  excluded in the revised number as `cap_truncated` (rule b), since a cap hit is our
+  limit, not a model-competence miss. A controlled re-run would raise the cap first.
 - **Dry-run plan formula (now fixed).** The earlier plan counted every failover_tax
   turn against Groq's RPD/TPD/RPM. In reality the chaos 429 is injected at the
   gateway *before* the upstream call, so the forced-failover turns (and the warm-up)

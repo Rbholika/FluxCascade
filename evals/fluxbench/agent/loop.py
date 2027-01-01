@@ -111,7 +111,10 @@ def _check(assertion: dict, world: World, answer: str) -> bool:
         ch, txt = assertion.get("channel", ""), assertion.get("text_contains", "").lower()
         return any(ch in m["channel"] and txt in m["text"].lower() for m in world.messages)
     if kind == "answer_contains":
-        return assertion.get("text", "").lower() in answer.lower()
+        # Literal substring, OR a listed FORMATTING variant of it (e.g. "p95" /
+        # "95th percentile"). Formatting-only, never a paraphrase/LLM judge (D20).
+        ans = answer.lower()
+        return any(v in ans for v in equivalences.answer_equivalents(assertion.get("text", "")))
     return False
 
 

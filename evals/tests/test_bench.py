@@ -180,6 +180,26 @@ def test_analyze_split_excludes_rate_limited_and_infeasible():
     assert len(scored) == 1 and rl == 1 and inf == 1
 
 
+def test_analyze_revised_excludes_pipeline_error_and_cap_truncation():
+    """Post-hoc (revised-after-run) exclusions: an empty/malformed-body row (no
+    usable model turn) and a single-turn row whose output hit the provider cap.
+    Pre-registered _split keeps both (they stay in the labeled pre-registered
+    number); _revised drops them with a reason count (STEP-17)."""
+    from analyze import _revised, _split
+    rows = [
+        {"f1": 1.0, "success": True, "turns": 2, "upstream": "groq", "output_tokens": 200},
+        {"f1": 0.0, "success": False, "turns": 1, "upstream": "gemini", "input_tokens": 0,
+         "output_tokens": 0, "errors": ["empty or malformed body (mid-stream cut?)"]},
+        {"f1": 0.0, "success": False, "turns": 1, "upstream": "groq", "output_tokens": 1024},
+        # multi-turn total over the cap is NOT truncation (sum across turns), kept.
+        {"f1": 1.0, "success": False, "turns": 7, "upstream": "groq", "output_tokens": 2062},
+    ]
+    assert len(_split(rows)[0]) == 4  # pre-registered keeps all four
+    keep, counts = _revised(rows)
+    assert len(keep) == 2
+    assert counts["pipeline_error"] == 1 and counts["cap_truncated"] == 1
+
+
 # ---- budget: M2 bias guard -------------------------------------------------
 
 def test_m2_bias_guard():

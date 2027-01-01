@@ -43,6 +43,29 @@ def _canon_set(ids: list[str], path: Path | str = EQUIV_PATH) -> set[str]:
     return {canonical(i, path) for i in ids}
 
 
+@cache
+def _answer_variant_groups(path: Path | str = EQUIV_PATH) -> tuple[frozenset[str], ...]:
+    """Each `answer_variants` group as a frozenset of lower-cased surface forms."""
+    if not Path(path).exists():
+        return ()
+    doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return tuple(frozenset(str(v).lower() for v in grp)
+                 for grp in doc.get("answer_variants", []))
+
+
+def answer_equivalents(text: str, path: Path | str = EQUIV_PATH) -> list[str]:
+    """All accepted surface forms of an answer_contains target: the target itself
+    plus any FORMATTING variants it is grouped with in config (lower-cased). A target
+    in no group returns just itself, so scoring reduces to the literal substring. This
+    is formatting-only and never an LLM judge (D20)."""
+    low = text.lower()
+    out = {low}
+    for grp in _answer_variant_groups(path):
+        if low in grp:
+            out |= grp
+    return sorted(out)
+
+
 def is_hit(predicted_id: str, gold_ids: list[str], *, equivalence_aware: bool,
            path: Path | str = EQUIV_PATH) -> bool:
     """Does a single predicted id satisfy any gold id? Strict = exact match;
