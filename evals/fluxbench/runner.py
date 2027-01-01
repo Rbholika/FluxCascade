@@ -9,11 +9,15 @@ the real provider env).
 """
 from __future__ import annotations
 
+import json
+import random
 import secrets
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+import httpx
 
 from . import budget, results, scenarios
 from .agent.catalog_tools import full_candidate_tools
@@ -366,6 +370,99 @@ def run_real_failover_tax(scn: Scenario, sha: str, ts: str, dirty: bool) -> Scen
     return ScenarioResult(scn.name, str(out), len(rows))
 
 
+def _stream_ttft(client: httpx.Client, url: str, headers: dict, body: dict,
+                 timeout_s: float = 60.0) -> tuple[float | None, int, dict, str]:
+    """POST a streaming chat completion and return (ttft_ms, http_status, usage, error).
+
+    TTFT is measured to the FIRST content-bearing delta (choices[0].delta.content),
+    which is the real time-to-first-token a client sees. Usage (incl. the gateway's
+    cached_input_tokens) comes from the final include_usage chunk, which has empty
+    choices (OpenAI SSE, V7). SSE comment lines (the gateway's `: flux deref_hops=`)
+    and the `[DONE]` terminator are handled."""
+    t0 = time.perf_counter()
+    ttft_ms: float | None = None
+    usage: dict = {}
+    try:
+        with client.stream("POST", url, json=body, headers=headers, timeout=timeout_s) as r:
+            if r.status_code != 200:
+                txt = r.read().decode("utf-8", "replace")[:300]
+                return None, r.status_code, {}, txt
+            for line in r.iter_lines():
+                if not line or not line.startswith("data:"):
+                    continue  # blank separators and `:`-comments are skipped
+                data = line[len("data:"):].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if ttft_ms is None and choices:
+                    delta = choices[0].get("delta") or {}
+                    if delta.get("content"):
+                        ttft_ms = (time.perf_counter() - t0) * 1000.0
+                if chunk.get("usage"):
+                    usage = chunk["usage"]
+    except httpx.HTTPError as e:
+        return ttft_ms, 0, usage, f"{type(e).__name__}: {e}"
+    return ttft_ms, 200, usage, ""
+
+
+def run_ttft_trace(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioResult:
+    """Part C (D28.1): collect a REAL TTFT distribution (not a hedge A/B). Fire
+    `scn.requests` small synthetic prompts at the provider, streaming, hedging OFF,
+    `cold_frac` of them with a unique (cold) prefix and the rest with one shared
+    (warm) prefix repeated verbatim. RPM/TPM-paced from limits.yaml. Record per
+    request: TTFT, status, usage incl. cached_input_tokens, the cold/warm label and a
+    timestamp. A per-run nonce keeps reruns from reusing a provider cache. Prompts are
+    small by design (TTFT, not size, is the signal), so observed cached_input_tokens
+    may well be 0 — itself a finding the ttft-dist helper surfaces. Rows feed chaos
+    trace_replay and the analysis helper; publish only after human review."""
+    cfg_hash = results.config_hash(scenarios.resolved_config(scn))
+    pacer = Pacer(_primary_rpm(scn), _primary_tpm(scn))
+    rng = random.Random(scn.seed)           # reproducible cold/warm sequence
+    nonce = run_nonce()                      # unique per run (no cross-run cache, D27)
+    warm_system = f"[ttft-trace warm {nonce}] {SYSTEM_PROMPT}"
+    est = budget.TRACE_PROMPT_TOKENS + budget.TRACE_MAX_TOKENS
+    url = f"{BASE_URL}/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {ROLE_KEYS['sre']}", "Content-Type": "application/json"}
+    rows: list[dict] = []
+    with GatewayStack(_real_env(scn, None), BASE_URL, log_path=_gw_log(scn.name, "trace")), \
+            httpx.Client() as hc:
+        for i in range(scn.requests):
+            cold = rng.random() < scn.cold_frac
+            system = f"[ttft-trace cold {nonce} {i}] {SYSTEM_PROMPT}" if cold else warm_system
+            body = {
+                "model": "flux", "stream": True, "stream_options": {"include_usage": True},
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": "Reply with the single word OK."}],
+                "max_tokens": budget.TRACE_MAX_TOKENS, "temperature": 0.0,
+            }
+            pacer.wait(est)
+            ttft_ms, status, usage, err = _stream_ttft(hc, url, headers, body)
+            actual = int(usage.get("prompt_tokens", 0) or 0) + int(usage.get("completion_tokens", 0) or 0)
+            if actual:
+                pacer.correct_last(actual)
+            ok = status == 200 and not err and ttft_ms is not None
+            rows.append({
+                "ts": ts, "git_sha": sha, "scenario": scn.name, "config_hash": cfg_hash,
+                "seed": scn.seed, "upstream": scn.provider, "synthetic": True,
+                "req_index": i, "cache": "cold" if cold else "warm",
+                "ttft_ms": round(ttft_ms, 2) if ttft_ms is not None else None,
+                "status": "ok" if ok else "error", "http_status": status,
+                "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
+                "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
+                "total_tokens": int(usage.get("total_tokens", 0) or 0),
+                "cached_input_tokens": int(usage.get("cached_input_tokens", 0) or 0),
+                "request_ts": results.now_iso(),
+                **({"error": err[:300]} if err else {}),
+                **({"dirty": True} if dirty else {}),
+            })
+    out = results.write_rows(rows, scenario=scn.name, sha=sha, ts=ts, dirty=dirty)
+    return ScenarioResult(scn.name, str(out), len(rows))
+
+
 def run_retrieval_scenario(scn: Scenario, dirty: bool) -> ScenarioResult:
     res = retrieval_run(dirty=dirty)  # writes its own file + schema
     return ScenarioResult(scn.name, res["out_path"], res["n"], note="delegated to retrieval_eval")
@@ -394,6 +491,8 @@ def run_scenario(name: str, *, dry_run: bool = False, allow_dirty: bool = False,
             raise RuntimeError("refusing to run on a dirty tree; commit or pass --allow-dirty")
         sha, ts = results.git_sha(), results.now_iso()
         _ensure_obs()  # start Jaeger so the real run's gateway spans are collected
+        if scn.kind == "ttft_trace":
+            return [run_ttft_trace(scn, sha, ts, dirty)]
         if scn.kind == "failover_tax":
             return [run_real_failover_tax(scn, sha, ts, dirty)]
         return [run_real_agent(scn, sha, ts, dirty)]

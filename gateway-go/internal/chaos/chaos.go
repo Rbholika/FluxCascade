@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"hash/fnv"
 	"math/rand"
+	"strconv"
 	"sync"
 	"time"
 
@@ -49,6 +50,15 @@ type Profile struct {
 	// Keyed on the stable prefix (System + tool names), matching the gateway's
 	// Redis warmth oracle. Off → the tail fires regardless of warmth.
 	CacheAware bool
+
+	// TraceReplay + Trace (Part C, D28.1): when TraceReplay is set and Trace is
+	// loaded, the pre-first-event delay is DRAWN FROM the recorded trace (cold vs
+	// warm bucket by prefix warmth, deterministic per CRN nonce) instead of the
+	// synthetic ExtraTTFT/jitter/tail model. Replay always tracks warmth (it keys a
+	// prefix cache even when CacheAware is off), so the cold/warm split of the trace
+	// is preserved. Trace is loaded by the caller (file I/O stays out of config).
+	TraceReplay bool
+	Trace       *Trace
 }
 
 // Provider wraps an inner Provider and injects faults per a Profile. A seeded
@@ -69,7 +79,9 @@ type Provider struct {
 // New wraps inner with the given profile and seed.
 func New(inner provider.Provider, prof Profile, seed int64) *Provider {
 	p := &Provider{inner: inner, prof: prof, rng: rand.New(rand.NewSource(seed)), seed: seed}
-	if prof.CacheAware {
+	// Trace replay needs warmth even if CacheAware was not asked for, so it can pick
+	// the cold vs warm bucket per request.
+	if prof.CacheAware || (prof.TraceReplay && prof.Trace != nil) {
 		p.cache = newPrefixCache(4096)
 	}
 	return p
@@ -83,7 +95,8 @@ func (p *Provider) Wire() canonical.WireFormat { return p.inner.Wire() }
 // injected by wrapping the stream so it errors after the first event — which is
 // exactly the "no failover after the first byte" case the router must handle.
 func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider.EventStream, error) {
-	active, r429, cut, tail, jitterMs := p.roll()
+	active, r429, cut, tail, jitterMs, callIdx := p.roll()
+	nonce, hasNonce := telemetry.RequestNonceFrom(ctx)
 
 	// Common random numbers (D28 sweep): if the request carries a nonce, the tail
 	// and jitter draws are a deterministic function of (seed, nonce) instead of
@@ -91,14 +104,12 @@ func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider
 	// slow requests regardless of call order or concurrency, which is what makes a
 	// paired per-request comparison valid. 429/cut stay on the RNG (not varied
 	// here). Only overridden when active (a suppressed-window call stays inert).
-	if active {
-		if nonce, ok := telemetry.RequestNonceFrom(ctx); ok {
-			dtail, djitter := crnDraws(p.seed, nonce)
-			tail = dtail < p.prof.PTTFTTail
-			jitterMs = 0
-			if p.prof.JitterTTFTMs > 0 {
-				jitterMs = int(djitter * float64(p.prof.JitterTTFTMs))
-			}
+	if active && hasNonce {
+		dtail, djitter := crnDraws(p.seed, nonce)
+		tail = dtail < p.prof.PTTFTTail
+		jitterMs = 0
+		if p.prof.JitterTTFTMs > 0 {
+			jitterMs = int(djitter * float64(p.prof.JitterTTFTMs))
 		}
 	}
 
@@ -113,12 +124,30 @@ func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider
 	// (D28 hedge-sweep).
 	// Cache-aware: record every active prefix and learn whether it is warm. The
 	// tail fires only on a cache MISS (cold prefix); a warm prefix pays no tail.
-	if active && p.cache != nil && p.cache.hitAndRecord(prefixFingerprint(req)) {
+	warm := false
+	if active && p.cache != nil {
+		warm = p.cache.hitAndRecord(prefixFingerprint(req))
+	}
+	if warm {
 		tail = false
 	}
-	delayMs := p.prof.ExtraTTFTMs + jitterMs
-	if active && tail {
-		delayMs += p.prof.TailTTFTMs
+	var delayMs int
+	if active && p.prof.TraceReplay && p.prof.Trace != nil {
+		// Trace replay (Part C): the whole pre-first-event delay is DRAWN FROM the
+		// recorded trace — the cold bucket on a cache miss, the warm bucket on a hit —
+		// deterministic per CRN nonce, so replay is paired across arms exactly like
+		// the synthetic model. This replaces ExtraTTFT/jitter/tail entirely. Without a
+		// nonce (not the bench path) the call index keeps successive draws spread.
+		rn := nonce
+		if !hasNonce {
+			rn = "seq-" + strconv.Itoa(callIdx)
+		}
+		delayMs = int(p.prof.Trace.sampleMs(!warm, p.seed, rn) + 0.5)
+	} else {
+		delayMs = p.prof.ExtraTTFTMs + jitterMs
+		if active && tail {
+			delayMs += p.prof.TailTTFTMs
+		}
 	}
 	if active && delayMs > 0 {
 		select {
@@ -140,12 +169,13 @@ func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider
 
 // roll advances the deterministic RNG once per call and decides which faults
 // fire. It holds the lock so concurrent calls see a well-defined sequence.
-func (p *Provider) roll() (active, inject429, injectCut, injectTail bool, jitterMs int) {
+func (p *Provider) roll() (active, inject429, injectCut, injectTail bool, jitterMs, callIdx int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls++
+	callIdx = p.calls
 	if p.prof.Window > 0 && p.calls > p.prof.Window {
-		return false, false, false, false, 0
+		return false, false, false, false, 0, callIdx
 	}
 	// Always draw every die so the RNG stream doesn't depend on short-circuiting.
 	// The tail and jitter draws are appended LAST so existing 429/cut sequences
@@ -157,7 +187,7 @@ func (p *Provider) roll() (active, inject429, injectCut, injectTail bool, jitter
 	if p.prof.JitterTTFTMs > 0 {
 		jitterMs = int(djitter * float64(p.prof.JitterTTFTMs))
 	}
-	return true, d429 < p.prof.P429, dcut < p.prof.PMidstreamCut, dtail < p.prof.PTTFTTail, jitterMs
+	return true, d429 < p.prof.P429, dcut < p.prof.PMidstreamCut, dtail < p.prof.PTTFTTail, jitterMs, callIdx
 }
 
 // crnDraws derives two independent uniform [0,1) draws (tail, jitter) from the

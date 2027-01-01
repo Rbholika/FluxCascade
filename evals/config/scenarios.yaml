@@ -112,6 +112,25 @@ scenarios:
     strategy: per_turn             # one small turn, measured cold then warm
     metrics: [M7]
 
+  # Part C (D28.1): collect a real TTFT distribution (NOT a hedge A/B). Fires small
+  # synthetic prompts at Gemini, streaming, hedging OFF, 50% unique (cold) / 50%
+  # repeated (warm) prefixes, paced to the M2 model's free-tier limits (rpm 15 /
+  # rpd 500 from limits.yaml). Records per request: TTFT (first content event),
+  # status, usage incl. cached_input_tokens, cold/warm label, timestamp. The rows
+  # feed chaos trace_replay and the ttft-dist analysis helper, so we learn whether a
+  # real provider's TTFT is bimodal before pre-registering any Run 4. ~200 requests
+  # exceeds the default request cap, so it runs only with FLUX_BENCH_MAX_REAL_REQUESTS
+  # raised and --go (the human gate).
+  ttft-trace:
+    kind: ttft_trace
+    upstream: real
+    provider: gemini
+    model: gemini-3.5-flash-lite   # the M2 eval model (rpd 500); synthetic data only (eval-only, D17)
+    metrics: [M7]                  # TTFT/cache family
+    tasks: ttft-none               # this scenario generates its own prompts; load no task files
+    requests: 200
+    cold_frac: 0.5
+
   all-mock:
     kind: meta
     includes: [retrieval-ablation, strategy-sweep, offload-on-off, cache-threshold,

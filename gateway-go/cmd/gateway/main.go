@@ -137,6 +137,17 @@ func main() {
 // now, Ollama in STEP-14). A single canonical pipeline feeds either, so an
 // OpenAI-format client can be served by an Anthropic upstream just by config.
 func buildRouter(cfg *config.Config, oracle router.WarmOracle) (*router.Router, error) {
+	// Trace replay (Part C): load the recorded TTFT trace once, up front, if any
+	// chaos profile asks for it. File I/O stays out of config; a bad file fails fast
+	// here rather than silently falling back to the synthetic model.
+	var chaosTrace *chaos.Trace
+	if cfg.ChaosTraceFile != "" {
+		t, err := chaos.LoadTrace(cfg.ChaosTraceFile)
+		if err != nil {
+			return nil, fmt.Errorf("FLUX_CHAOS_TRACE_FILE: %w", err)
+		}
+		chaosTrace = t
+	}
 	var ps []provider.Provider
 	for _, spec := range cfg.Providers {
 		// Resolve the API key from its env var NAME. A routed provider that
@@ -174,6 +185,8 @@ func buildRouter(cfg *config.Config, oracle router.WarmOracle) (*router.Router, 
 				TailTTFTMs:    prof.TailTTFTMs,
 				JitterTTFTMs:  prof.JitterTTFTMs,
 				CacheAware:    prof.CacheAware,
+				TraceReplay:   prof.TraceReplay,
+				Trace:         chaosTrace, // nil unless FLUX_CHAOS_TRACE_FILE is set
 			}, cfg.ChaosSeed)
 		}
 		ps = append(ps, p)

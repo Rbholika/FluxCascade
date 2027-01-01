@@ -46,6 +46,7 @@ type ChaosProfile struct {
 	TailTTFTMs    int     // extra TTFT added on a tail call
 	JitterTTFTMs  int     // uniform random base-TTFT jitter in [0, JitterTTFTMs) (D28 sweep)
 	CacheAware    bool    // tail fires only on a cache-miss (cold prefix) (D28 sweep)
+	TraceReplay   bool    // draw TTFT from a recorded trace (FLUX_CHAOS_TRACE_FILE) instead of the synthetic model (Part C, D28.1)
 }
 
 // Config is the fully-validated gateway configuration.
@@ -86,8 +87,9 @@ type Config struct {
 	BreakerCooldown time.Duration // FLUX_BREAKER_COOLDOWN_MS: how long a tripped breaker stays open
 
 	// Chaos (STEP-14). Keyed by provider name. Nil/empty means no fault injection.
-	Chaos     map[string]ChaosProfile // FLUX_CHAOS
-	ChaosSeed int64                   // FLUX_CHAOS_SEED (deterministic fault injection)
+	Chaos          map[string]ChaosProfile // FLUX_CHAOS
+	ChaosSeed      int64                   // FLUX_CHAOS_SEED (deterministic fault injection)
+	ChaosTraceFile string                  // FLUX_CHAOS_TRACE_FILE: recorded TTFT trace replayed by any profile with trace_replay=true (Part C)
 
 	// Hedged requests (D28). All off by default; HedgeEnabled gates the whole
 	// feature. Mock-only in v1 (quota); real-provider hedging waits for a later ADR.
@@ -253,6 +255,15 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("FLUX_CHAOS_SEED: want an integer, got %q", v)
 		}
 		c.ChaosSeed = n
+	}
+	c.ChaosTraceFile = os.Getenv("FLUX_CHAOS_TRACE_FILE")
+	// A profile asking for trace replay needs a trace file to replay.
+	if c.ChaosTraceFile == "" {
+		for name, p := range c.Chaos {
+			if p.TraceReplay {
+				return nil, fmt.Errorf("FLUX_CHAOS %s.trace_replay=true but FLUX_CHAOS_TRACE_FILE is unset", name)
+			}
+		}
 	}
 
 	for _, d := range []struct {
@@ -545,6 +556,11 @@ func parseChaos(s string) (map[string]ChaosProfile, error) {
 				p.JitterTTFTMs = n
 			case "cache_aware":
 				p.CacheAware = v == "true" || v == "1"
+			case "trace_replay":
+				// Draw TTFT from FLUX_CHAOS_TRACE_FILE instead of the synthetic tail
+				// model (Part C). The file path is a separate env var so a Windows
+				// path (with ':' and '/') never collides with this comma/'='-split list.
+				p.TraceReplay = v == "true" || v == "1"
 			default:
 				return nil, fmt.Errorf("%s: unknown field %q", name, k)
 			}

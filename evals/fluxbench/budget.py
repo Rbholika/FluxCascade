@@ -37,6 +37,10 @@ def provider_max_tokens(provider: str) -> int:
 # Offloading replaces a tool result over FLUX_OFFLOAD_THRESHOLD bytes with a ref +
 # a short projection; config.go defaults (defaultOffloadThreshold/PreviewChars).
 DEFAULT_OFFLOAD_THRESHOLD = 4096
+# ttft-trace (Part C): tiny synthetic prompts so TTFT, not size, is the signal, and
+# a short completion so the per-request token cost is small and bounded.
+TRACE_PROMPT_TOKENS = 64   # generous over-estimate of the synthetic system+user prompt
+TRACE_MAX_TOKENS = 16      # short completion cap for the trace requests
 OFFLOAD_PREVIEW_CHARS = 200
 OFFLOAD_REF_OVERHEAD_CHARS = 120  # ref id + projection wrapper the gateway inserts
 
@@ -222,6 +226,8 @@ def plan_requests(scn: Scenario) -> dict:
     tpm = lim.get("tpm")
     if scn.kind == "failover_tax" and provider:
         return _plan_failover_tax(scn, tasks, provider, model, lim, rpm, tpm)
+    if scn.kind == "ttft_trace":
+        return _plan_ttft_trace(scn, lim, rpm, tpm)
     conds = scn.conditions or [None]
     backup_lim = model_limits(scn.backup, _backup_model_id(scn.backup)) if scn.backup else None
     # The provider that GENERATES decides max_tokens: a forced-failover scenario
@@ -279,6 +285,33 @@ def plan_requests(scn: Scenario) -> dict:
             "pct_tpd": (total_tokens / tpd * 100) if tpd else None,
             "wall_clock_min": round(wall_min, 1) if wall_min else None,
             "conditions": cond_rows}
+
+
+def _plan_ttft_trace(scn: Scenario, lim: dict, rpm, tpm) -> dict:
+    """Request plan for a ttft-trace collection run (Part C): a fixed `requests`
+    count of tiny synthetic prompts, no tasks. Each request costs a small prompt +
+    a short completion, counted against the M2 model's RPD/TPD/RPM so the budget
+    guard stops a run that would exceed a free-tier limit (the ~200 requests also
+    exceed the default request cap, so the run needs FLUX_BENCH_MAX_REAL_REQUESTS
+    raised — which is the point of the guard)."""
+    n = scn.requests
+    per_req = TRACE_PROMPT_TOKENS + TRACE_MAX_TOKENS
+    total_tokens = n * per_req
+    eff_rpm = rpm
+    if tpm and per_req:
+        eff_rpm = min(rpm or 1e9, tpm / per_req)
+    wall = round(n / eff_rpm, 1) if eff_rpm else None
+    rpd, tpd, cap = lim.get("rpd"), lim.get("tpd"), lim.get("rpd_account_cap")
+    cond = [{"name": "trace", "strategy": f"{int(scn.cold_frac * 100)}% cold",
+             "requests": n, "tokens": total_tokens, "offload_on": False,
+             "max_req_tokens": per_req, "eff_rpm": round(eff_rpm, 2) if eff_rpm else None,
+             "infeasible": []}]
+    return {"scenario": scn.name, "provider": scn.provider, "model": scn.model,
+            "serving": scn.provider, "requests": n, "tokens": total_tokens,
+            "rpd": rpd, "tpd": tpd, "rpd_account_cap": cap, "rpm": rpm, "tpm": tpm,
+            "pct_rpd": (n / rpd * 100) if rpd else None,
+            "pct_tpd": (total_tokens / tpd * 100) if tpd else None,
+            "wall_clock_min": wall, "conditions": cond}
 
 
 def _plan_failover_tax(scn: Scenario, tasks: list[Task], provider: str, model: str,

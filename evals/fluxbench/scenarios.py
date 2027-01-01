@@ -43,6 +43,10 @@ class Scenario:
     provider: str = ""
     model: str = ""
     backup: str = ""          # real failover target provider (e.g. ollama), from limits.yaml
+    # ttft_trace extras (Part C): a fixed count of small synthetic prompts, a
+    # fraction sent with a unique (cold) prefix, the rest with a shared (warm) one.
+    requests: int = 200
+    cold_frac: float = 0.5
     raw: dict = field(default_factory=dict)
 
 
@@ -78,7 +82,9 @@ def load(name: str, path: Path | str = CONFIG_PATH) -> Scenario:
         strategy=scn.get("strategy", "per_task"), providers=scn.get("providers", "failover"),
         chaos=scn.get("chaos", ""), backup_cache=list(scn.get("backup_cache", [])),
         provider=scn.get("provider", ""), model=scn.get("model", ""),
-        backup=scn.get("backup", ""), raw=scn,
+        backup=scn.get("backup", ""),
+        requests=int(scn.get("requests", 200)), cold_frac=float(scn.get("cold_frac", 0.5)),
+        raw=scn,
     )
 
 
@@ -96,4 +102,5 @@ def resolved_config(scn: Scenario) -> dict:
             "seed": scn.seed, "repeats": scn.repeats, "tasks_glob": scn.tasks_glob,
             "conditions": [vars(c) for c in scn.conditions],
             "strategy": scn.strategy, "providers": scn.providers, "chaos": scn.chaos,
-            "backup_cache": scn.backup_cache, "provider": scn.provider, "model": scn.model}
+            "backup_cache": scn.backup_cache, "provider": scn.provider, "model": scn.model,
+            "requests": scn.requests, "cold_frac": scn.cold_frac}

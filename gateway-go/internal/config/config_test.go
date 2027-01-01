@@ -125,6 +125,30 @@ func TestLoadHedgeDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadChaosTraceReplay(t *testing.T) {
+	// trace_replay parses into the profile, and the file path comes from a separate
+	// env var (so a Windows path never collides with the comma/'='-split list).
+	t.Setenv("FLUX_API_KEYS", "devkey:1")
+	t.Setenv("FLUX_CHAOS", "primary:trace_replay=true")
+
+	// Asking for replay without a trace file is a fatal misconfiguration.
+	if _, err := Load(); err == nil {
+		t.Fatal("trace_replay=true with no FLUX_CHAOS_TRACE_FILE should error")
+	}
+
+	t.Setenv("FLUX_CHAOS_TRACE_FILE", "traces/real.jsonl")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !c.Chaos["primary"].TraceReplay {
+		t.Errorf("primary.TraceReplay = false, want true")
+	}
+	if c.ChaosTraceFile != "traces/real.jsonl" {
+		t.Errorf("ChaosTraceFile = %q, want traces/real.jsonl", c.ChaosTraceFile)
+	}
+}
+
 func TestLoadRejectsBadDelayRule(t *testing.T) {
 	t.Setenv("FLUX_API_KEYS", "devkey:1")
 	t.Setenv("FLUX_HEDGE_DELAY_RULE", "bogus")

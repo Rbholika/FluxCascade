@@ -262,6 +262,24 @@ def test_check_budget_ok_under_limit(monkeypatch):
     assert plan["ok"] and plan["requests"] > 0
 
 
+def test_ttft_trace_plan_counts_requests_against_rpd(monkeypatch):
+    # Part C: the ttft-trace scenario plans exactly `requests` calls (no tasks),
+    # counted against the M2 model's RPD; the small synthetic prompts keep tokens
+    # tiny. The plan must be guard-able like any real run.
+    scn = scenarios.load("ttft-trace")
+    plan = budget.plan_requests(scn)
+    assert plan["requests"] == scn.requests == 200
+    assert plan["provider"] == "gemini" and plan["serving"] == "gemini"
+    assert plan["rpd"] == 500 and abs(plan["pct_rpd"] - 40.0) < 1e-6
+    assert plan["tokens"] == 200 * (budget.TRACE_PROMPT_TOKENS + budget.TRACE_MAX_TOKENS)
+    # 200 requests trips the default request cap (60) and passes when it is raised.
+    monkeypatch.setenv("FLUX_BENCH_MAX_REAL_REQUESTS", "60")
+    with pytest.raises(budget.BudgetError):
+        budget.check_budget(scn)
+    monkeypatch.setenv("FLUX_BENCH_MAX_REAL_REQUESTS", "300")
+    assert budget.check_budget(scn)["ok"]
+
+
 # ---- pricing ---------------------------------------------------------------
 
 def test_pricing_tbd_until_pasted():
