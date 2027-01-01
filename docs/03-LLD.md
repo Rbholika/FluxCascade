@@ -56,10 +56,14 @@ flowchart TB
   httpapi --> transpile --> canonical
   httpapi --> toolsel --> RET
   toolsel <--> session
-  httpapi --> compiler --> offload --> session
-  offload --> deref --> router
+  httpapi --> compiler --> offload
+  offload <--> session
+  offload --> router
   router --> breaker
   router --> chaos --> provider --> UP
+  router -->|model returned flux_deref| deref
+  deref -->|re-call, max 2 hops| router
+  deref <--> session
   session <--> RDB
   httpapi -.-> telemetry -.-> JG
   classDef ext stroke-dasharray:4 3;
@@ -481,17 +485,17 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   participant A as Agent
-  participant G as Gateway (router)
-  participant P1 as Primary (Groq)
-  participant P2 as Backup (Ollama)
+  participant G as Gateway router
+  participant P1 as Primary
+  participant P2 as Backup
   A->>G: chat request
   G->>P1: Stream
-  P1-->>G: 429 (Retry-After: 5)
-  Note over G: breaker.Failure(); cooldown = max(cooldown, 5s)
+  P1-->>G: 429 Retry-After 5
+  Note over G: breaker.Failure(5s) sets cooldown to max(cooldown, 5s)
   G->>P2: Stream (failover, before first byte)
-  P2-->>G: 429 (Retry-After: 7)
-  Note over G: every attempt was ErrRateLimited →<br/>aggregate is rate_limited, not all_providers_failed
-  G-->>A: 429 rate_limited + Retry-After: 7
+  P2-->>G: 429 Retry-After 7
+  Note over G: every attempt was ErrRateLimited, so the<br/>aggregate is rate_limited, not all_providers_failed
+  G-->>A: 429 rate_limited + Retry-After 7
 ```
 
 ### Gemini thought_signature round-trip (incident F1)

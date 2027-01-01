@@ -47,7 +47,7 @@ flowchart TD
   sel -->|per_task| pk[task set from Redis, or retrieve at task start]
   sel -->|core_plus_search| cs[core set + search_tools + discoveries]
   fc & pt & pk & cs --> rbac[Re-check every tool against role mask]
-  rbac --> comp[Compile: sorted tools → static system → history; prefix hash]
+  rbac --> comp[Compile: sorted tools → static system → history, then prefix hash]
   comp --> off[Offload tool results over threshold → ref:// + projection]
   off --> loop[Deref loop, max 2 hops]
   loop --> route[Router: next healthy provider, transpile, start stream]
@@ -55,7 +55,7 @@ flowchart TD
   ttft -->|no, or 429/5xx| fo[Cancel, breaker failure, next provider]
   fo --> route
   ttft -->|yes| hdr[Write X-Flux headers, forward first event]
-  hdr --> stream[Stream rest; mid-stream error → client-format error, no failover]
+  hdr --> stream[Stream rest, mid-stream error → client-format error, no failover]
   stream --> tc{Model called flux_deref / search_tools?}
   tc -->|yes and hops left| loop
   tc -->|no| out([response in client format])

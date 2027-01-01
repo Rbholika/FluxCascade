@@ -180,7 +180,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### B5 — FTS baseline was a straw man (AND-only)
 - **Symptom:** the lexical baseline used websearch **AND** semantics → recall@5 **0.013** ([docs/18](18-MEASUREMENTS-LOG.md)).
-- **Detected:** external review of the build transcript.
+- **Detected:** not recorded (fixed pre-session; this transcript does not show how it was first caught).
 - **Debugging:** traced to AND-combined query terms dropping almost every match.
 - **Root cause:** AND semantics over multi-term queries.
 - **Fix:** `d10d584` — add `fts_or` (recall@5 **0.527**); keep `fts_and` labelled.
@@ -210,7 +210,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### B8 — Analyze footnote hardcoded numbers and misattributed "ANN tie-breaking"
 - **Symptom:** the footnote hardcoded numbers and blamed variance on "ANN tie-breaking".
-- **Detected:** external review of the build transcript.
+- **Detected:** not recorded (fixed pre-session; this transcript does not show how it was first caught).
 - **Debugging:** confirmed retrieval uses an **exact scan** ([D13](06-DECISIONS.md)), no ANN; tie-breaks are `score DESC, name ASC` / `-rrf, name`.
 - **Root cause:** an explanation invoking a mechanism that doesn't exist.
 - **Fix:** `d10d584` — compute footnote numbers from files; remove the ANN claim; document the real tie-break.
@@ -417,7 +417,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E7 — Cold/warm total-latency Δ confounded by output length (temp 0.8)
 - **Symptom:** whole-request Δ (3561.8 cold / 2109.5 warm ms) mixes prompt-eval with generation length.
-- **Detected:** external review of the build transcript.
+- **Detected:** not recorded (fixed pre-session; this transcript does not show how it was first caught).
 - **Debugging:** isolated prompt-eval time from the server log.
 - **Root cause:** sampling temp 0.8 varies output length per call.
 - **Fix:** [docs/18](18-MEASUREMENTS-LOG.md) M7 rows / [D27](06-DECISIONS.md) — report prompt-eval component (1157.3 ms) as the clean number; keep total-latency Δ separate and labelled. (Later addressed generally by [E26].)
@@ -447,7 +447,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E10 — Cap-truncation detector gap
 - **Symptom:** `find_pr_for_file` emitted exactly 1024 output tokens (the Groq cap) with no `finish_reason=length`, scored as a model miss.
-- **Detected:** external review of the build transcript.
+- **Detected:** not recorded (fixed pre-session; this transcript does not show how it was first caught).
 - **Debugging:** found output == `max_tokens` without the length flag.
 - **Root cause:** the detector trusted one truncation signal.
 - **Fix:** `003eaf0` — revised rule (b): output == `max_tokens` without `finish_reason=length` → `cap_truncated`, excluded with a reason; both scorings reported.
@@ -457,7 +457,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E11 — Strict `answer_contains` failed correct answers
 - **Symptom:** correct answers failed a literal substring check (`offload_logs` "p95", `summarize_incident` "INC-42").
-- **Detected:** external review of the build transcript.
+- **Detected:** not recorded (fixed pre-session; this transcript does not show how it was first caught).
 - **Debugging:** compared the answer text to the literal assertion.
 - **Root cause:** a brittle substring match.
 - **Fix:** `003eaf0` — a formatting-variant equivalence list (rule c), post-hoc, labelled, D20-safe; affects future runs only.
@@ -537,7 +537,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E19 — A 429-after-retry was scored as a task failure
 - **Symptom:** a task that hit a rate limit after retries was counted as a model failure.
-- **Detected:** external review of the build transcript.
+- **Detected:** not recorded (fixed pre-session; this transcript does not show how it was first caught).
 - **Debugging:** traced the missing rate-limit classification.
 - **Root cause:** no `rate_limited` category.
 - **Fix:** `917b3df` — a `rate_limited` category; handled by the exclusion rules ([C6], [E13]).
@@ -641,7 +641,7 @@ section records the checks that caught problems by design. Counts match the summ
 ### E29 — M7 nonce was not unique per run at first
 - **Phase/step:** STEP-17.
 - **Symptom:** the per-run nonce wasn't actually unique per run, so a "cold" re-run could reuse a cached Ollama prefix from a previous run — making a cold measurement secretly warm.
-- **Detected:** external review of the build transcript.
+- **Detected:** not recorded (fixed pre-session; this transcript does not show how it was first caught).
 - **Debugging:** confirmed the nonce didn't vary per run; introduced `run_nonce()` (ms clock + random), recorded in each row so a rerun can't reuse a prior prefix.
 - **Root cause:** a non-unique nonce across runs.
 - **Fix:** `a566c9a`/`576a70a` — `runner.run_nonce()` unique to THIS run; each row records it ([D27] cold validity).
@@ -652,7 +652,7 @@ section records the checks that caught problems by design. Counts match the summ
 ### E30 — M7 baseline didn't share the failover turn's prefix
 - **Phase/step:** STEP-17.
 - **Symptom:** the Groq baseline turn didn't share the failover turn's nonce prefix, so the measured Δtokens mixed nonce tokens into the "failover" cost.
-- **Detected:** external review of the build transcript.
+- **Detected:** not recorded (fixed pre-session; this transcript does not show how it was first caught).
 - **Debugging:** made `failover_prefix(nonce, task_id)` reuse the **same** string for the baseline and the warm run ("fix #2c"), so Δtokens is pure failover, not nonce tokens.
 - **Root cause:** baseline and failover used different prefixes.
 - **Fix:** `a566c9a` — `runner.failover_prefix` reused for baseline + warm.

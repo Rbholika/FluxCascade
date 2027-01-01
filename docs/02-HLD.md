@@ -155,11 +155,12 @@ flowchart TB
 ### Eval data lineage (how a number reaches the README)
 ```mermaid
 flowchart LR
-  ds[/datasets evals data/] --> run[flux-bench run]
-  run -->|git_sha-stamped rows| raw[/evals results jsonl/]
-  raw -->|analyze.py, clean tree| pub[/results published/]
-  pub --> m18[[docs/18-MEASUREMENTS-LOG.md]]
+  ds[/datasets evals data/] --> run[flux-bench write_rows]
+  run -->|git_sha-stamped| raw[/results date_scenario_sha.jsonl/]
+  raw -->|manual copy of a clean run| pub[/results published/]
+  pub -->|analyze.py reads published as authoritative| tbl[[README tables + counts]]
+  pub -->|numbers hand-recorded| m18[[docs/18-MEASUREMENTS-LOG.md]]
   m18 --> rm[[README results block]]
   rm -. check_numbers.py CI gate .-> m18
 ```
-> Every README results number must appear in `docs/18`; `check_numbers.py` fails CI otherwise (the lineage guard — Guardrails in [INCIDENTS](INCIDENTS.md)).
+> `flux-bench` (`runner.write_rows`) writes raw rows to `evals/results/<date>_<scenario>_<sha>.jsonl`. **Publishing is a manual copy** of a clean run into `evals/results/published/` — no code does it; `analyze.py` then treats `published/` as the authoritative overlay (newest per scenario wins) and emits the tables. Numbers are hand-recorded in `docs/18`, and every README results number must appear there or `check_numbers.py` fails CI (the lineage guard — Guardrails in [INCIDENTS](INCIDENTS.md)).
