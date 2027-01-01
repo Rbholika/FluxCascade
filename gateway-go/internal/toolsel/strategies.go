@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"time"
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/canonical"
 )
@@ -22,6 +23,10 @@ type Selection struct {
 	Degraded  bool    // a dependency (Redis) was down and we fell back (span flux.degraded)
 	Retrieved bool    // a retrieval call actually ran this request (per_task reuse = false)
 	Timings   Timings // retrieval timings, zero when Retrieved is false
+	// StoreGet is the wall time of the Redis GetTaskTools lookup on the reuse
+	// path (per_task / core_plus_search). Zero when no store get ran (full_catalog,
+	// per_turn). Used to attribute per_task's steady-state overhead (INCIDENTS E28).
+	StoreGet time.Duration
 }
 
 // Store is the task tool-set cache this package needs (satisfied by
@@ -119,7 +124,9 @@ func (s *perTask) Tools(ctx context.Context, req *canonical.Request, caller Call
 		return Selection{Tools: res.Tools, Retrieved: true, Timings: res.Timings}, nil
 	}
 
+	tGet := time.Now()
 	tools, ok, err := s.store.GetTaskTools(ctx, req.SessionID, req.TaskID)
+	storeGet := time.Since(tGet)
 	if err != nil {
 		// Redis down → degrade to per_turn for this request (docs/03 §3.7).
 		s.warn("task cache get failed; degrading to per_turn", err)
@@ -127,10 +134,10 @@ func (s *perTask) Tools(ctx context.Context, req *canonical.Request, caller Call
 		if rerr != nil {
 			return Selection{}, rerr
 		}
-		return Selection{Tools: res.Tools, Degraded: true, Retrieved: true, Timings: res.Timings}, nil
+		return Selection{Tools: res.Tools, Degraded: true, Retrieved: true, Timings: res.Timings, StoreGet: storeGet}, nil
 	}
 	if ok {
-		return Selection{Tools: tools, Retrieved: false}, nil // the whole point: reuse, no retrieval
+		return Selection{Tools: tools, Retrieved: false, StoreGet: storeGet}, nil // the whole point: reuse, no retrieval
 	}
 
 	// Task start: retrieve and freeze.
@@ -140,9 +147,9 @@ func (s *perTask) Tools(ctx context.Context, req *canonical.Request, caller Call
 	}
 	if perr := s.store.PutTaskTools(ctx, req.SessionID, req.TaskID, res.Tools); perr != nil {
 		s.warn("task cache put failed; serving uncached", perr)
-		return Selection{Tools: res.Tools, Degraded: true, Retrieved: true, Timings: res.Timings}, nil
+		return Selection{Tools: res.Tools, Degraded: true, Retrieved: true, Timings: res.Timings, StoreGet: storeGet}, nil
 	}
-	return Selection{Tools: res.Tools, Retrieved: true, Timings: res.Timings}, nil
+	return Selection{Tools: res.Tools, Retrieved: true, Timings: res.Timings, StoreGet: storeGet}, nil
 }
 
 func (s *perTask) warn(msg string, err error) {

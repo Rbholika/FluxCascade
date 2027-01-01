@@ -54,23 +54,71 @@ the gateway, and reports the p50/p95/p99 **difference** (gateway − mock direct
 gateway overhead. Mock only, $0. The run **aborts / is flagged SATURATED** (and exits
 non-zero) if the host can't keep the send schedule (send-lag p99 over one interval) or
 hits the in-flight cap, so a CPU-pegged laptop is never recorded as a clean number.
-`passthrough` sends the whole catalog upstream; `per_task` opens one task (one-time
-selection excluded) and sends the shrunk set per turn. Values below are p50/p95/p99 ms of
-the gateway−mock difference, measured 2027-01-01 on the machine in the last column. All
-four runs: **0 errors, not saturated**; mock-direct baseline p50 ≈ 0.52 ms across runs;
-gateway absolute p50 ≈ 1.3 ms (passthrough) / 3.2 ms (per_task).
+`passthrough` uses the `full_catalog` strategy (no retrieval, no Redis) — it forwards
+the client's tools filtered by the caller's role; `per_task` opens one task (one-time
+selection excluded) and reuses the frozen set from Redis per turn. loadgen draws its
+request's tools from the **real catalog** (visible to the key's role), so `full_catalog`
+keeps them and passthrough truly forwards N (`-synthetic-tools` restores the old
+non-catalog behaviour). Values below are p50/p95/p99 ms of the gateway−mock difference,
+measured 2027-01-01 on the machine in the last column. This table is append-only; a row
+superseded by a later method fix is kept and marked, not overwritten.
 
 | Date | Metric (added latency = gateway − mock-direct) | p50 | p95 | p99 | rps | N | Label | Machine |
 |---|---|---|---|---|---|---|---|---|
-| 2027-01-01 | gateway overhead — passthrough | 0.81 | 1.23 | 1.33 | 25 | 1500 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
-| 2027-01-01 | gateway overhead — passthrough | 0.77 | 1.10 | 1.35 | 50 | 3000 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
-| 2027-01-01 | gateway overhead — per_task | 2.72 | 3.50 | 3.95 | 25 | 1500 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
-| 2027-01-01 | gateway overhead — per_task | 2.62 | 3.09 | 3.64 | 50 | 3000 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — passthrough ⚠︎ superseded (E31: harness sent non-catalog tools → forwarded 1, not 40) | 0.81 | 1.23 | 1.33 | 25 | 1500 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — passthrough ⚠︎ superseded (E31) | 0.77 | 1.10 | 1.35 | 50 | 3000 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — per_task ⚠︎ superseded (E31: paired baseline invalid) | 2.72 | 3.50 | 3.95 | 25 | 1500 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — per_task ⚠︎ superseded (E31) | 2.62 | 3.09 | 3.64 | 50 | 3000 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — passthrough (real catalog, 41 tools forwarded) | 1.13 | 1.62 | 1.71 | 25 | 1500 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — passthrough (real catalog, 41 tools) | 1.14 | 1.69 | 1.79 | 50 | 3000 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — per_task (real catalog, 9 tools forwarded) | 2.71 | 3.50 | 3.94 | 25 | 1500 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
+| 2027-01-01 | gateway overhead — per_task (real catalog, 9 tools) | 2.68 | 3.43 | 3.89 | 50 | 3000 | local mock, laptop | windows/amd64, 16 CPU, go1.26.4 |
 
-per_task's extra ~1.9 ms over passthrough is the per-turn cached tool-set lookup (Redis)
-+ tool-set shrink; passthrough just compiles + forwards the catalog. Overhead is flat
-from 25→50 req/s (no queueing at these rates on this laptop). Mock only, so upstream TTFT
-is ~0 by construction; this isolates gateway work, not provider time.
+(Real-catalog runs: mock-direct baseline p50 ≈ 0.5 ms; gateway absolute p50 ≈ 1.6 ms
+passthrough / 3.2 ms per_task; all four **0 errors, not saturated**; `tools_sent` from
+`X-Flux-Tools-Sent` = 41 passthrough / 9 per_task, confirming RBAC now keeps the set.)
+
+per_task's extra ~1.6 ms over passthrough (2.71−1.13 at 25 rps; 2.68−1.14 at 50 rps) is
+**the Redis `GetTaskTools` lookup** — now measured, not inferred (resolves
+[INCIDENTS](INCIDENTS.md) E28). Start the gateway with `FLUX_DEBUG_TIMING=1` and run
+`make loadgen ARGS='… -timings'`: the gateway then echoes per-component `prepare()`
+timings as `X-Flux-T-*-Ms` headers (gated by both that config and the request's
+`X-Flux-Debug-Timing: 1`, so production never leaks internals) and loadgen reports their
+p50/p95/p99. Server-side p50 (ms), real-catalog runs:
+
+| strategy | rps | tools_sent | store_get (Redis) | sel total | compile (p50 / p95) | prepare() total | added (gw−mock) p50 |
+|---|---|---|---|---|---|---|---|
+| passthrough | 25 | 41 | 0.000 | 0.000 | 0.363 / 0.778 | 0.514 | 1.13 |
+| passthrough | 50 | 41 | 0.000 | 0.000 | 0.449 / 0.790 | 0.515 | 1.14 |
+| per_task | 25 | 9 | 1.685 | 1.690 | 0.000 / 0.681 | 1.819 | 2.71 |
+| per_task | 50 | 9 | 1.713 | 1.719 | 0.000 / 0.770 | 1.858 | 2.68 |
+
+The split is clean, and with real tools the two strategies now trade the *same* work:
+- **passthrough** does no Redis (`store_get` = 0); its `prepare()` is dominated by
+  **compiling 40 real schemas** — `compile` p50 0.36–0.45 ms, `prepare()` p50 ≈ 0.51 ms.
+- **per_task** does the **Redis `GetTaskTools` round-trip** — `store_get` p50 1.69–1.71
+  ms ≈ all of `sel` — and then compiles only the 9 reused tools.
+
+So the ~1.6 ms gap is the Redis loopback hop (Windows loopback TCP; a unix socket or
+pipelining would cut it), *partly offset* because per_task compiles 9 tools instead of
+41. The "shrink" (policy role re-check + stable sort) is `sel − store_get` ≈
+0.005–0.006 ms — **negligible**, and it actually *reduces* downstream compile. So the old
+"Redis lookup **+ shrink**" attribution was wrong twice: the shrink costs ~nothing and
+even saves compile time; the cost is purely the Redis hop. The rest of each strategy's
+added latency (~0.6 ms passthrough, ~0.9 ms per_task) is the common gateway path outside
+`prepare()` (request decode of the client's 40 tools, router, deref-loop wrap, response
+encode, HTTP) — similar in magnitude for both.
+
+**Timer sanity** (probe, N=400/strategy): `store_get` reports 275 distinct continuous
+values from 0.506 to 2.698 ms, so the clock resolves well below 1 ms — the Redis numbers
+are real. `compile` for the 9-tool per_task set is bimodal: ~60 % of samples read exactly
+0.000 ms and the rest cluster at ~0.5 ms (one scheduler/GC quantum; nothing between
+0.001 and ~0.31 ms), i.e. the **median compile sits below this host's effective timing
+floor (≲0.3 ms), surfacing only at p95 (~0.7 ms)** — so read per_task `compile` p50 as
+"below timer resolution", not a true zero. With 40 tools (passthrough) compile rises
+above the floor and is resolved (p50 0.36–0.45 ms). Overhead is flat 25→50 req/s (no
+queueing at these rates on this laptop). Mock only, so upstream TTFT is ~0 by
+construction; this isolates gateway work, not provider time.
 
 ## Gemini implicit prompt caching (OpenAI-compat, observed)
 

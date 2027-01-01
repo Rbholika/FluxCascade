@@ -28,6 +28,19 @@ const (
 	HdrOffloadedBytes = "X-Flux-Offloaded-Bytes" // total tool-output bytes replaced by refs
 	HdrDerefHops      = "X-Flux-Deref-Hops"      // gateway deref/search loop hops (non-stream; stream reports it as an SSE comment)
 	HdrTraceID        = "X-Flux-Trace-Id"
+
+	// Per-component prepare() timings, echoed only when the server is configured
+	// for it (FLUX_DEBUG_TIMING) AND the request carries HdrDebugTiming: "1". They
+	// measure the format-independent pipeline stages so the per_task-vs-passthrough
+	// overhead can be attributed to a real component instead of inferred (INCIDENTS
+	// E28). Off the debug path they are never set, so the production response is
+	// unchanged. Values are milliseconds, 3 dp.
+	HdrDebugTiming = "X-Flux-Debug-Timing"   // request: "1" to echo the timings below
+	HdrTSelMs      = "X-Flux-T-Sel-Ms"       // tool selection total (includes the store get below)
+	HdrTStoreGetMs = "X-Flux-T-Store-Get-Ms" // Redis GetTaskTools for per_task/core_plus_search (subset of sel; 0 for full_catalog)
+	HdrTOffloadMs  = "X-Flux-T-Offload-Ms"   // pointer offloading
+	HdrTCompileMs  = "X-Flux-T-Compile-Ms"   // context compiler
+	HdrTPrepMs     = "X-Flux-T-Prep-Ms"      // whole prepare() pipeline (sel + offload + compile + glue)
 )
 
 // TraceIDFromContext returns the active span's trace ID as hex, or "" if there

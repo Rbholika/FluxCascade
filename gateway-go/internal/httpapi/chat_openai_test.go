@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -177,6 +178,72 @@ func TestChatNonStreamJSON(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, `"content":"hello"`) || !strings.Contains(body, `"chat.completion"`) {
 		t.Errorf("non-stream body wrong:\n%s", body)
+	}
+}
+
+// chatServerDebugTiming is chatServer with FLUX_DEBUG_TIMING on.
+func chatServerDebugTiming(t *testing.T, p provider.Provider) *Server {
+	t.Helper()
+	cfg := &config.Config{ListenAddr: ":0", APIKeys: []config.APIKey{{Key: "devkey", Mask: 1}}, MaxBodyBytes: 1 << 20, DebugTiming: true}
+	return New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Deps{Router: router.New(p)})
+}
+
+// TestChatDebugTimingHeaders checks the E28 instrumentation contract: the
+// X-Flux-T-*-Ms per-component timing headers are echoed only when BOTH the server
+// is configured for it (FLUX_DEBUG_TIMING) and the request opts in with
+// X-Flux-Debug-Timing: 1 — and each then parses as a millisecond float. With the
+// config off the request header is ignored (no leak on the production path). (The
+// values are ~0 here because this server wires no selector/compiler/offload; the
+// live breakdown is measured by `loadgen -timings`, docs/18.)
+func TestChatDebugTimingHeaders(t *testing.T) {
+	timingHdrs := []string{
+		"X-Flux-T-Sel-Ms", "X-Flux-T-Store-Get-Ms", "X-Flux-T-Offload-Ms",
+		"X-Flux-T-Compile-Ms", "X-Flux-T-Prep-Ms",
+	}
+	newEvents := func() []canonical.Event {
+		return []canonical.Event{{Type: canonical.EventTextDelta, Text: "hi"}, {Type: canonical.EventDone}}
+	}
+	absent := func(t *testing.T, h http.Header, why string) {
+		t.Helper()
+		for _, k := range timingHdrs {
+			if got := h.Get(k); got != "" {
+				t.Errorf("%s: %s = %q, want absent", why, k, got)
+			}
+		}
+	}
+
+	// Config off + opt-in header: ignored (no headers).
+	s := chatServer(t, &fakeProvider{name: "fake", events: newEvents()})
+	req := chatRequest(false)
+	req.Header.Set("X-Flux-Debug-Timing", "1")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	absent(t, rec.Header(), "config off + opt-in")
+
+	// Config on but no opt-in header: still absent (request must ask).
+	s = chatServerDebugTiming(t, &fakeProvider{name: "fake", events: newEvents()})
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, chatRequest(false))
+	absent(t, rec.Header(), "config on + no opt-in")
+
+	// Config on + opt-in: every timing header present and parses as a float (ms).
+	s = chatServerDebugTiming(t, &fakeProvider{name: "fake", events: newEvents()})
+	req = chatRequest(false)
+	req.Header.Set("X-Flux-Debug-Timing", "1")
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	for _, h := range timingHdrs {
+		got := rec.Header().Get(h)
+		if got == "" {
+			t.Errorf("config on + opt-in: %s missing", h)
+			continue
+		}
+		if v, err := strconv.ParseFloat(got, 64); err != nil || v < 0 {
+			t.Errorf("%s = %q, want a non-negative ms float", h, got)
+		}
 	}
 }
 

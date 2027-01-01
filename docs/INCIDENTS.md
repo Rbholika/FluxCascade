@@ -18,7 +18,7 @@ Severities: **security** (an exposure or an authorization default), **data-integ
 number or dataset could have been wrong), **correctness** (the gateway would behave
 wrongly), **dev-experience** (cost time, no shipped-artifact risk).
 
-**This log holds 69 incidents** (A–G below), all **fixed** except **E28** (open). A
+**This log holds 70 incidents** (A–G below), all **fixed** (E28 resolved in Phase 3 — the per_task overhead split is now measured, not inferred; its re-measurement surfaced E31). A
 separate **Findings** section records a discovery that was not a bug, and a **Guardrails**
 section records the checks that caught problems by design. Counts match the summary table.
 
@@ -628,15 +628,15 @@ section records the checks that caught problems by design. Counts match the summ
 - **Status:** fixed · **Severity:** dev-experience.
 
 ### E28 — loadgen's "Redis lookup" attribution is unmeasured
-- **Phase/step:** STEP-21 (Phase 2d, load test).
-- **Symptom:** [docs/18](18-MEASUREMENTS-LOG.md) attributes per_task's extra ~1.9 ms overhead to "the per-turn cached tool-set lookup (Redis) + shrink" — an attribution, not a per-component measurement.
+- **Phase/step:** STEP-21 (Phase 2d, load test); **resolved** Phase 3.
+- **Symptom:** [docs/18](18-MEASUREMENTS-LOG.md) attributed per_task's extra ~1.9 ms overhead to "the per-turn cached tool-set lookup (Redis) + shrink" — an attribution, not a per-component measurement.
 - **Detected:** external review of the build transcript.
-- **Debugging:** not recorded — loadgen measures **total** gateway overhead; the Redis-vs-shrink-vs-compile split was not instrumented this run.
-- **Root cause:** no per-component span on the per_task path.
-- **Fix:** none yet — the docs/18 phrasing is hedged; a per-component trace would confirm it.
-- **Test/guardrail:** none — **open**.
-- **Lesson:** "Label an inferred attribution as inferred until a span proves it."
-- **Status:** **open** (resolution planned: per-component tracing / Phase 3) · **Severity:** data-integrity.
+- **Debugging:** instrumented `prepare()` with per-component wall timers (tool-selection, its Redis `GetTaskTools` subset, offload, compile, and the whole pipeline), echoed them as `X-Flux-T-*-Ms` response headers gated behind **both** server config `FLUX_DEBUG_TIMING=1` **and** the request's `X-Flux-Debug-Timing: 1` (off by default, never leaked on the production path), and had `loadgen -timings` aggregate their p50/p95/p99. Re-ran the four settings (passthrough/per_task × 25/50 rps, 60 s, mock only) with **real catalog tools** (after [E31](#e31--loadgen-synthetic-tools-are-not-in-the-catalogpassthrough-forwarded-1-tool-not-40)), all **0 errors, not saturated**; `X-Flux-Tools-Sent` = 41 passthrough / 9 per_task.
+- **Root cause (measured):** per_task's extra **~1.6 ms** over passthrough is **the Redis `GetTaskTools` round-trip**: `store_get` p50 ≈ 1.69–1.71 ms ≈ all of `sel` (1.69–1.72 ms). The "shrink" (policy role re-check + stable sort) = `sel − store_get` ≈ 0.005–0.006 ms (**negligible**) and actually *reduces* downstream compile (per_task compiles 9 tools, passthrough 40). With real tools passthrough's `prepare()` is instead dominated by compiling 40 schemas (`compile` p50 0.36–0.45 ms) while per_task's compile sits below the host timing floor; so `compile` is not what separates them either. The old "Redis lookup **+ shrink**" wording was wrong twice — the shrink costs ~nothing and even saves compile; the cost is purely the Redis loopback hop.
+- **Fix:** instrumentation above (config-gated) + [docs/18](18-MEASUREMENTS-LOG.md) rewritten append-only with the measured per-component table; the inferred attribution is gone.
+- **Test/guardrail:** `TestChatDebugTimingHeaders` (header gated by config+request); `loadgen -timings` reproduces the split on demand and prints `tools_sent`; docs/18 rows carry `tools_sent`.
+- **Lesson:** "Label an inferred attribution as inferred until a span proves it — then go measure it, on the real code path. The cost was the loopback hop, not the work around it."
+- **Status:** **fixed** (Phase 3) · **Severity:** data-integrity.
 
 ### E29 — M7 nonce was not unique per run at first
 - **Phase/step:** STEP-17.
@@ -659,6 +659,17 @@ section records the checks that caught problems by design. Counts match the summ
 - **Test/guardrail:** `ollama_log.py` pairing; each row records Δinput.
 - **Lesson:** "A baseline must differ from the treatment in exactly one variable."
 - **Status:** fixed · **Severity:** data-integrity.
+
+### E31 — loadgen's synthetic tools are not in the catalog → passthrough forwarded 1 tool, not 40
+- **Phase/step:** Phase 3 (E28 re-measurement).
+- **Symptom:** while measuring the E28 breakdown, `X-Flux-Tools-Sent` on the passthrough (`full_catalog`) runs read **1**, not the 40 the harness "sent". The passthrough baseline was therefore "compile ~1 tool", which understated its cost and inflated the per_task−passthrough gap (the old ~1.9 ms).
+- **Detected:** this Phase-3 run — the new `X-Flux-Tools-Sent` surfaced in `loadgen -timings` output.
+- **Debugging:** loadgen built synthetic tools `tool_0..tool_39`; the selector's RBAC policy keeps a tool only if it is a flux tool or the catalog has a role mask for its name (`authorized = cat.MaskFor(name) && mask`). Synthetic names are not in the seeded catalog → `MaskFor` misses → all 40 dropped, leaving only the injected `flux_deref` tool. per_task was unaffected (its set comes from retrieval = real catalog ids).
+- **Root cause:** the load harness invented tool ids the system legitimately discards, so `full_catalog` never exercised its real work.
+- **Fix:** loadgen now draws its request tools from the **real catalog** — `GET /v1/catalog` on retrieval, filtered by the key's role mask (same bit test as the gateway) — so passthrough forwards N (`-synthetic-tools` restores the old behaviour for contrast). Re-ran: `tools_sent` = 41 passthrough (40 + `flux_deref`) / 9 per_task; passthrough added latency rose to ~1.13 ms (it now compiles 40 real schemas) and the per_task−passthrough gap settled at ~1.6 ms. The old docs/18 rows are kept and marked **superseded (E31)**.
+- **Test/guardrail:** `loadgen` reports `tools_sent` (table + JSON) and docs/18 rows carry it, so a stripped baseline can't recur unnoticed.
+- **Lesson:** "A load baseline must exercise the real code path; synthetic inputs the system is designed to discard measure nothing."
+- **Status:** **fixed** (Phase 3) · **Severity:** data-integrity (method).
 
 ## F · Provider protocol
 
@@ -820,9 +831,10 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | E25 | bench sent gateway logs to DEVNULL | method | dev-experience | fixed | `2c53068` |
 | E26 | temperature not controlled on real runs | method | data-integrity | fixed | `c897ed2` |
 | E27 | real runs didn't export traces | method | dev-experience | fixed | `b7cda0b` |
-| E28 | loadgen "Redis lookup" attribution unmeasured | method | data-integrity | **open** | — (Phase 3) |
+| E28 | loadgen "Redis lookup" attribution unmeasured | method | data-integrity | fixed | Phase 3 (loadgen `-timings`) |
 | E29 | M7 nonce not unique per run at first | method | data-integrity | fixed | `a566c9a`/`576a70a` |
 | E30 | M7 baseline didn't share failover prefix | method | data-integrity | fixed | `a566c9a` |
+| E31 | loadgen synthetic tools not in catalog → passthrough forwarded 1 tool, not 40 | method | data-integrity | fixed | Phase 3 (real-catalog loadgen) |
 | F1 | Gemini follow-up died (thought_signature) | protocol | correctness | fixed | `2c53068`→`d5cf2cf`→`176e97d`/`786ac4b` |
 | F2 | Groq llama-3.3-70b unavailable → gpt-oss-20b | protocol | correctness | fixed | `5106256` |
 | F3 | full_catalog infeasible on Groq TPM → M2 on Gemini | protocol | data-integrity | fixed | `5106256`/`126f4c4` |
@@ -831,6 +843,6 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | G3 | untracked draft script.go overwritten | process | dev-experience | fixed | build session |
 | G4 | stale STEP-14 docs + duplicate PROGRESS rows | process | dev-experience | fixed | `20f9c5b` |
 
-*(Gemini implicit caching — a finding — and the push-deny rule — a guardrail — are in their own sections, not counted among the 69 incidents.)*
+*(Gemini implicit caching — a finding — and the push-deny rule — a guardrail — are in their own sections, not counted among the 70 incidents.)*
 
-**Reading of the log.** The largest category is **benchmark methodology (E, 30 entries)** — almost every one is a way a number could have been quietly wrong (a warm cache, a silent truncation, a straw-man baseline, a retyped log, an uncontrolled temperature, an unmeasured attribution), caught before it reached a headline. That is the intended story: the measurement discipline ([D8](06-DECISIONS.md), [D20](06-DECISIONS.md), [D27](06-DECISIONS.md), the dirty-tree and budget guards, `check_numbers.py`) did its job. The correctness (C/F) incidents share one lesson — **never collapse a specific signal** (a 4xx, a 429, a provider's stateful quirk, a cached-token field) into a generic one, or you erase the diagnosis. One incident (**E28**) is still **open**.
+**Reading of the log.** The largest category is **benchmark methodology (E, 31 entries)** — almost every one is a way a number could have been quietly wrong (a warm cache, a silent truncation, a straw-man baseline, a retyped log, an uncontrolled temperature, an unmeasured attribution, a baseline that never ran the real path), caught before it reached a headline. That is the intended story: the measurement discipline ([D8](06-DECISIONS.md), [D20](06-DECISIONS.md), [D27](06-DECISIONS.md), the dirty-tree and budget guards, `check_numbers.py`) did its job. The correctness (C/F) incidents share one lesson — **never collapse a specific signal** (a 4xx, a 429, a provider's stateful quirk, a cached-token field) into a generic one, or you erase the diagnosis. The last open incident (**E28**, an unmeasured per_task-overhead attribution) was closed in Phase 3 by instrumenting the path and re-measuring — which itself surfaced **E31** (a straw-man passthrough baseline); the cost was the Redis loopback hop, not the "shrink".

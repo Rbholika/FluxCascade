@@ -141,7 +141,7 @@ Gemini completion is measurable for the first time in run `786ac4b` (the thought
 | metric | value | run |
 |---|---|---|
 | M5 turn latency p50 / p95 — Groq real-free-tier | 515.8 / 1398.5 ms | `d5cf2cf` |
-| gateway overhead added p50 / p99 @ 50 req/s — passthrough · per_task (local mock, zero-TTFT) | 0.77 / 1.35 · 2.62 / 3.64 ms | `make loadgen` |
+| gateway overhead added p50 / p99 @ 50 req/s — passthrough · per_task (local mock, zero-TTFT, real catalog) | 1.14 / 1.79 · 2.68 / 3.89 ms | `make loadgen` |
 | M7 failover-tax cache component (cold−warm prompt-eval) | 1157.3 ms | `195df47` + Ollama log |
 | M7 failover-tax total-latency Δ cold / warm | 3561.8 / 2109.5 ms | `195df47` |
 

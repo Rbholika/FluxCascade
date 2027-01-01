@@ -52,6 +52,11 @@ type Config struct {
 	MaxBodyBytes    int64
 	ShutdownTimeout time.Duration
 	Debug           bool
+	// DebugTiming (FLUX_DEBUG_TIMING) gates the per-component X-Flux-T-*-Ms
+	// response headers: the gateway honours a request's X-Flux-Debug-Timing: 1
+	// only when this is set. Default off, so production never echoes internals
+	// (INCIDENTS E28; used by loadgen -timings against a gateway started with it).
+	DebugTiming bool
 
 	// Tool selection + working set (STEP-09).
 	RedisAddr       string        // FLUX_REDIS_ADDR
@@ -134,6 +139,7 @@ func Load() (*Config, error) {
 		MaxBodyBytes:    defaultMaxBodyBytes,
 		ShutdownTimeout: defaultShutdownTimeout,
 		Debug:           parseBool(os.Getenv("FLUX_DEBUG")),
+		DebugTiming:     parseBool(os.Getenv("FLUX_DEBUG_TIMING")),
 
 		RedisAddr:       getenv("FLUX_REDIS_ADDR", defaultRedisAddr),
 		RetrievalURL:    getenv("FLUX_RETRIEVAL_URL", defaultRetrievalURL),

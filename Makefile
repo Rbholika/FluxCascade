@@ -111,5 +111,5 @@ smoke-real: ## real-provider smoke: Groq, Ollama + forced failover (STEP-14; nee
 bench: ## flux-bench: make bench SCENARIO=all-mock (needs infra+retrieval up)
 	$(VENV_PY) -m fluxbench.cli run $(SCENARIO) $(BENCH_ARGS)
 
-loadgen: ## gateway overhead vs mock-direct (needs run-mock; per_task also run-gw+run-ret). ARGS='-rps 25 -dur 60s -strategy passthrough'
+loadgen: ## gateway overhead vs mock-direct (needs run-mock + run-gw + run-ret; draws real catalog tools). For -timings start the gateway with FLUX_DEBUG_TIMING=1. ARGS='-rps 25 -dur 60s -strategy passthrough'
 	cd gateway-go && go run ./cmd/loadgen $(ARGS)
