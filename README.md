@@ -201,7 +201,7 @@ These are regenerated from the published result files, not hand-typed — regene
 | scenario:condition | completion | 95% Wilson | N | excl | upstream |
 |---|---|---|---|---|---|
 | chaos-429-storm:with_router | 1.00 | [0.61, 1.00] | 6 | 0 | mock |
-| chaos-429-storm:without_router | 0.00 | [0.00, 0.49] | 4 | excl=2,inf=0 | mock |
+| chaos-429-storm:without_router | 0.00 | [0.00, 0.39] | 6 | 0 | mock |
 | chaos-ttft-spike:with_router | 1.00 | [0.61, 1.00] | 6 | 0 | mock |
 | chaos-ttft-spike:without_router | 1.00 | [0.61, 1.00] | 6 | 0 | mock |
 | chaos-midstream:single | 0.00 | [0.00, 0.39] | 6 | 0 | mock |
@@ -229,7 +229,7 @@ _Excluded from the pairs — warm-up request total: warmup_ms=7016.9 (one unrela
 
 _Not run (stretch, STEP-18+)._
 
-_On a synthetic benchmark. Sources: `2026-12-30_retrieval-ablation_d10d584.jsonl` sha=d10d584; `2027-01-01_cache-threshold_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_chaos-429-storm_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_chaos-midstream_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_chaos-ttft-spike_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_failover-tax_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_offload-on-off_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_strategy-sweep_96d3e3e.jsonl` sha=96d3e3e; `2026-12-31_real-failover-tax_195df47.jsonl` sha=195df47; `2027-01-01_real-free-tier_d5cf2cf.jsonl` sha=d5cf2cf; `2027-01-01_select-full-vs-rag_786ac4b.jsonl` sha=786ac4b._
+_On a synthetic benchmark. Sources: `2026-12-30_retrieval-ablation_d10d584.jsonl` sha=d10d584; `2027-01-01_cache-threshold_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_chaos-429-storm_bfebe9c.jsonl` sha=bfebe9c; `2027-01-01_chaos-midstream_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_chaos-ttft-spike_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_failover-tax_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_offload-on-off_96d3e3e.jsonl` sha=96d3e3e; `2027-01-01_strategy-sweep_96d3e3e.jsonl` sha=96d3e3e; `2026-12-31_real-failover-tax_195df47.jsonl` sha=195df47; `2027-01-01_real-free-tier_d5cf2cf.jsonl` sha=d5cf2cf; `2027-01-01_select-full-vs-rag_786ac4b.jsonl` sha=786ac4b._
 
 _Table A retrieval cites the published run. Published (d10d584): hybrid recall@5=0.683, MRR=0.538. STEP-17 re-run (96d3e3e): recall@5=0.693, MRR=0.554. Both computed from the files; retrieval is an exact scan (no ANN)._
 
