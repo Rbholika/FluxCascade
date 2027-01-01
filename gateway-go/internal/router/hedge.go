@@ -118,6 +118,7 @@ func (h *hedger) markFired() {
 // FLUX_DEBUG_TIMING). Durations are milliseconds.
 type HedgeStats struct {
 	Enabled       bool               `json:"enabled"`
+	Budget        float64            `json:"budget"` // configured extra-request budget (fraction)
 	FiredTotal    int64              `json:"fired_total"`
 	CancelSamples int                `json:"cancel_samples"`
 	CancelP50Ms   float64            `json:"cancel_p50_ms"`
@@ -140,6 +141,7 @@ func (r *Router) HedgeStats() HedgeStats {
 	if !h.on() {
 		return s
 	}
+	s.Budget = h.opts.Budget
 	s.FiredTotal = atomic.LoadInt64(&h.firedTotal)
 	h.statMu.Lock()
 	if h.cancelLat != nil {
@@ -319,7 +321,7 @@ type attemptResult struct {
 // send never blocks even after a winner is chosen). It returns the attempt's
 // cancel so the caller can stop a loser; the goroutine self-cancels on failure.
 // live goroutines are counted for the no-leak assertion in tests.
-func (r *Router) startAttempt(ctx context.Context, req *canonical.Request, cand *Candidate, out chan<- attemptResult) context.CancelFunc {
+func (r *Router) startAttempt(ctx context.Context, req *canonical.Request, cand *Candidate, out chan<- attemptResult) (context.CancelFunc, time.Time) {
 	actx, cancel := context.WithCancel(ctx)
 	atomic.AddInt64(&r.hedge.live, 1)
 	start := time.Now()
@@ -340,7 +342,7 @@ func (r *Router) startAttempt(ctx context.Context, req *canonical.Request, cand 
 		}
 		out <- attemptResult{cand: cand, es: es, buf: buf, eof: eof, ttft: time.Since(start)}
 	}()
-	return cancel
+	return cancel, start
 }
 
 // readUntilContent reads the TTFT-bounded first event (via waitFirst) and, if it
@@ -371,9 +373,12 @@ func (r *Router) readUntilContent(ctx context.Context, es provider.EventStream, 
 }
 
 // startedAttempt tracks one launched attempt so the winner can reap the losers.
+// start is the attempt's launch time, used to compute the censored lower bound
+// (time-at-cancel) fed back to a reaped loser's own estimator (E34).
 type startedAttempt struct {
 	cand   *Candidate
 	cancel context.CancelFunc
+	start  time.Time
 }
 
 // routeHedged is the D28 concurrent path. It consumes each candidate's breaker
@@ -402,8 +407,8 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 		return nil
 	}
 	launch := func(c *Candidate) {
-		cancel := r.startAttempt(ctx, req, c, out)
-		started = append(started, startedAttempt{cand: c, cancel: cancel})
+		cancel, start := r.startAttempt(ctx, req, c, out)
+		started = append(started, startedAttempt{cand: c, cancel: cancel, start: start})
 	}
 
 	primary := nextAllowed()
@@ -523,14 +528,14 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 			consumed++
 			if res.err != nil {
 				if ctx.Err() != nil { // client went away
-					r.reapLosers(started, nil, out, pending)
+					r.reapLosers(started, nil, out, pending, warm)
 					return nil, Result{Failover: len(attempts), Attempts: join(attempts), Hedged: fired}, ctx.Err()
 				}
 				attempted++
 				if !isBreakerFailure(res.err) { // 4xx request fault: hard reject, no failover
 					attempts = append(attempts, res.cand.name+":rejected")
 					spanOutcome(ctx, res.cand.name, "rejected")
-					r.reapLosers(started, nil, out, pending)
+					r.reapLosers(started, nil, out, pending, warm)
 					return nil, Result{Failover: len(attempts), Attempts: join(attempts), Hedged: fired}, res.err
 				}
 				outcome := outcomeFor(res.err)
@@ -561,7 +566,7 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 				emitHedgeSpan(ctx, fired, suppress, delay, warm)
 			}
 			winnerCancel := cancelFor(started, res.cand)
-			go r.reapLosers(started, res.cand, out, pending) // cancel + drain losers, measure cancel latency
+			go r.reapLosers(started, res.cand, out, pending, warm) // cancel + drain losers, measure cancel latency, feed censored samples
 			ps := &peekStream{inner: res.es, cancel: winnerCancel, eof: res.eof, buf: res.buf}
 			return ps, Result{Provider: res.cand.name, Failover: len(attempts) - 1, Attempts: join(attempts), Hedged: fired}, nil
 		}
@@ -592,9 +597,27 @@ func cancelFor(started []startedAttempt, cand *Candidate) context.CancelFunc {
 // no goroutine or stream leaks, recording each loser's cancel latency on the
 // hedger and the worst on a span. `remaining` is the number of results not yet
 // consumed by the caller.
-func (r *Router) reapLosers(started []startedAttempt, winner *Candidate, out <-chan attemptResult, remaining int) {
+//
+// E34 — censored estimator feedback. A loser cancelled by a winning hedge is a
+// RIGHT-CENSORED TTFT observation: we stopped it at time-at-cancel, so we only
+// know its true TTFT was at least that. We feed that lower bound back into the
+// LOSER'S OWN estimator key (never the winner's). This matters because the
+// losers a hedge cancels are, by construction, the slow-tail requests that
+// triggered the hedge. Dropping them (the pre-E34 behaviour) systematically
+// deletes the tail from the primary's distribution, so its p95 drifts below the
+// real tail, the delay shrinks, and hedging runs away — a feedback COLLAPSE seen
+// at a 10% tail. Recording the lower bound instead preserves the tail mass:
+// when the tail is fat the hedge fires at a delay already inside the tail, so
+// the lower bound lands in the tail and p95 stays there. (We record the lower
+// bound rather than excluding because excluding is exactly the censoring that
+// collapses.) A loser that actually produced content before the cancel lost the
+// race only by a hair; its ttft is real, so we record that instead. A loser
+// that failed for a real reason (429/5xx/cut) yields no latency sample.
+func (r *Router) reapLosers(started []startedAttempt, winner *Candidate, out <-chan attemptResult, remaining int, warm bool) {
 	cancelAt := time.Now()
+	startOf := map[*Candidate]time.Time{}
 	for _, s := range started {
+		startOf[s.cand] = s.start
 		if s.cand != winner {
 			s.cancel()
 		}
@@ -606,6 +629,14 @@ func (r *Router) reapLosers(started []startedAttempt, winner *Candidate, out <-c
 		r.hedge.recordCancel(d)
 		if d > worst {
 			worst = d
+		}
+		if winner != nil { // only a hedge WIN censors a loser; a failure/abort reap does not
+			switch {
+			case res.err == nil: // produced content but lost the race: real own-sample
+				r.hedge.record(hedgeKey(res.cand.name, warm), res.ttft)
+			case errors.Is(res.err, context.Canceled): // cancelled by the winner: censored lower bound
+				r.hedge.record(hedgeKey(res.cand.name, warm), cancelAt.Sub(startOf[res.cand]))
+			} // a genuine failure (429/5xx/cut) is not a TTFT observation — skip
 		}
 		if res.es != nil { // a loser that had also produced a stream
 			_ = res.es.Close()

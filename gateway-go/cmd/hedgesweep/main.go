@@ -134,9 +134,13 @@ func runArm(gw, key, arm string, tail, coldFrac, budget float64, n, warmup, rps 
 	if total > 0 {
 		rate = float64(hedged) / float64(total)
 	}
-	cp50, cp99, fired := hedgeStats(client, gw, key)
+	reportedBudget, cp50, cp99, fired := hedgeStats(client, gw, key)
+	effBudget := budget     // the -budget flag is only a fallback label
+	if reportedBudget > 0 { // the gateway's own configured budget (authoritative)
+		effBudget = reportedBudget
+	}
 	return armResult{
-		Arm: arm, Tail: tail, ColdFrac: coldFrac, Budget: budget, N: n, RPS: rps,
+		Arm: arm, Tail: tail, ColdFrac: coldFrac, Budget: effBudget, N: n, RPS: rps,
 		P50: pctl(ttfts, 50), P95: pctl(ttfts, 95), P99: pctl(ttfts, 99),
 		HedgedRate: rate, CancelP50Ms: cp50, CancelP99Ms: cp99, FiredTotal: fired,
 		Winners: winners, Errors: errs, TTFTs: ttfts,
@@ -179,27 +183,30 @@ type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
-// hedgeStats reads GET /debug/hedge (cancel-latency percentiles + fired count).
-func hedgeStats(c *http.Client, gw, key string) (p50, p99 float64, fired int64) {
+// hedgeStats reads GET /debug/hedge: the arm's own configured budget (so the
+// verdict checks against what the gateway actually enforced, not the -budget
+// flag), cancel-latency percentiles, and the cumulative fired count.
+func hedgeStats(c *http.Client, gw, key string) (budget, p50, p99 float64, fired int64) {
 	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(gw, "/")+"/debug/hedge", nil)
 	if err != nil {
-		return 0, 0, 0
+		return 0, 0, 0, 0
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, 0, 0
+		return 0, 0, 0, 0
 	}
 	defer resp.Body.Close()
 	var s struct {
+		Budget      float64 `json:"budget"`
 		FiredTotal  int64   `json:"fired_total"`
 		CancelP50Ms float64 `json:"cancel_p50_ms"`
 		CancelP99Ms float64 `json:"cancel_p99_ms"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&s) != nil {
-		return 0, 0, 0
+		return 0, 0, 0, 0
 	}
-	return s.CancelP50Ms, s.CancelP99Ms, s.FiredTotal
+	return s.Budget, s.CancelP50Ms, s.CancelP99Ms, s.FiredTotal
 }
 
 // chatBody builds a streaming OpenAI chat request. The system prompt is the
@@ -326,7 +333,11 @@ func printVerdict(off, r armResult) {
 	p99Drop := (off.P99 - r.P99) / off.P99
 	lo, hi := bootstrapP99DropCI(off.TTFTs, r.TTFTs, 2000)
 	p50Reg := (r.P50 - off.P50) / off.P50
-	wasted := r.HedgedRate // each hedge duplicates the prompt on the cancelled loser
+	// wasted-input is a PROXY: cancelled upstream calls report no usage, so we
+	// cannot measure the loser's real input tokens. We approximate it as the
+	// hedged (extra-request) rate, assuming each hedge duplicates an equal-size
+	// prompt on the cancelled loser. Upper bound on true waste for equal prompts.
+	wasted := r.HedgedRate
 	cP99 := p99Drop >= 0.25
 	cCI := lo > 0
 	cP50 := p50Reg <= 0.05
@@ -340,6 +351,7 @@ func printVerdict(off, r armResult) {
 	fmt.Printf("  %-9s -> %s\n", r.Arm, verdict)
 	fmt.Printf("      p99 drop=%.1f%% [%s]  CI95=[%.1f%%,%.1f%%] [%s]  p50 reg=%.1f%% [%s]  extra-req=%.1f%% vs budget %.1f%% [%s]  wasted-input=%.1f%% [%s]\n",
 		p99Drop*100, pass(cP99), lo*100, hi*100, pass(cCI), p50Reg*100, pass(cP50), r.HedgedRate*100, r.Budget*100, pass(cBudget), wasted*100, pass(cWaste))
+	fmt.Printf("      (budget read from /debug/hedge; wasted-input is a PROXY = hedged-rate × equal-size prompt — cancelled calls report no usage)\n")
 }
 
 func pass(ok bool) string {

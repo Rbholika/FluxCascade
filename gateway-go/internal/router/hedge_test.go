@@ -409,3 +409,173 @@ func TestHedgerOffWhenDisabled(t *testing.T) {
 		t.Errorf("on() false when enabled with budget")
 	}
 }
+
+// --- E33/E34 regression: budget wedge + estimator censoring ------------------
+
+// tailEveryProvider returns a slow ("tail") first event on every everyN-th call
+// and a fast ("base") one otherwise — a deterministic 1/everyN tail with no RNG,
+// so percentile assertions are stable.
+type tailEveryProvider struct {
+	name       string
+	base, tail time.Duration
+	everyN     int
+	evs        []canonical.Event
+	n          int32
+	started    int32
+}
+
+func (p *tailEveryProvider) Name() string               { return p.name }
+func (p *tailEveryProvider) Wire() canonical.WireFormat { return canonical.WireOpenAI }
+func (p *tailEveryProvider) Stream(ctx context.Context, _ *canonical.Request) (provider.EventStream, error) {
+	atomic.AddInt32(&p.started, 1)
+	n := atomic.AddInt32(&p.n, 1)
+	d := p.base
+	if int(n)%p.everyN == 0 {
+		d = p.tail
+	}
+	return &delayStream{delay: d, evs: p.evs}, nil
+}
+
+// estKey reads one estimator key's sample count and p95 under the hedger lock.
+func estKey(h *hedger, key string) (count int, p95 time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ring := h.est[key]; ring != nil {
+		return ring.count, ring.percentile(95)
+	}
+	return 0, 0
+}
+
+// waitEstCount polls until a key reaches wantCount (reapLosers records on a
+// goroutine after Route returns), or fails.
+func waitEstCount(t *testing.T, h *hedger, key string, wantCount int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if c, _ := estKey(h, key); c >= wantCount {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	c, _ := estKey(h, key)
+	t.Fatalf("estimator key %q reached count=%d, want >= %d", key, c, wantCount)
+}
+
+// E34 (a)+(b): when a hedge wins, the cancelled primary is recorded as a
+// CENSORED lower bound under the PRIMARY's own key — never the winner's ttft,
+// and never on the winner's key. This is the chosen censoring behaviour
+// (time-at-cancel as a lower bound) over dropping the sample.
+func TestHedgeBackupWinCensorsPrimaryOwnKey(t *testing.T) {
+	primary := &delayProvider{name: "primary", delay: 300 * time.Millisecond, evs: []canonical.Event{text("slow")}}
+	backup := &delayProvider{name: "backup", evs: []canonical.Event{text("fast")}}
+	r := NewWithOptions(Options{Hedge: hedgeOpts(HedgeOptions{
+		StaticDelay: 15 * time.Millisecond,
+		Oracle:      fakeOracle{warm: false}, // cold keys
+	})}, primary, backup)
+
+	ctx := WithHedgePlan(context.Background(), HedgePlan{PrefixHash: "deadbeef"})
+	es, res, err := r.Route(ctx, &canonical.Request{})
+	if err != nil {
+		t.Fatalf("route: %v", err)
+	}
+	drain(t, es)
+	es.Close()
+	if res.Provider != "backup" {
+		t.Fatalf("winner = %q, want backup", res.Provider)
+	}
+	waitLiveZero(t, r)
+	waitEstCount(t, r.hedge, "primary|cold", 1)
+
+	// The winner's real (fast) ttft is on the BACKUP key only.
+	bc, _ := estKey(r.hedge, "backup|cold")
+	if bc != 1 {
+		t.Errorf("backup|cold count = %d, want 1 (winner's own sample)", bc)
+	}
+	// The primary key holds exactly one CENSORED lower bound: at least the hedge
+	// delay (it was cancelled no earlier than that) and well under the 300ms it
+	// would have taken — proving it is a lower bound, not the real value, and not
+	// the backup's tiny ttft leaking onto the primary key.
+	pc, pv := estKey(r.hedge, "primary|cold")
+	if pc != 1 {
+		t.Fatalf("primary|cold count = %d, want 1 (censored lower bound)", pc)
+	}
+	if pv < 10*time.Millisecond || pv > 250*time.Millisecond {
+		t.Errorf("primary|cold censored sample = %v, want in [10ms,250ms) (lower bound at time-at-cancel)", pv)
+	}
+}
+
+// E34 (c): at a fat (10%) tail the primary's p95 estimate must STAY in the tail
+// region. Dropping hedged losers (pre-E34) deletes the tail and collapses p95 to
+// the base; feeding the censored lower bound keeps the tail mass, so the delay
+// never runs away.
+func TestHedgeNoFeedbackCollapseAtFatTail(t *testing.T) {
+	primary := &tailEveryProvider{name: "primary", base: 1 * time.Millisecond, tail: 40 * time.Millisecond, everyN: 10, evs: []canonical.Event{text("p")}}
+	backup := &delayProvider{name: "backup", evs: []canonical.Event{text("b")}}
+	r := NewWithOptions(Options{Hedge: hedgeOpts(HedgeOptions{
+		StaticDelay: 10 * time.Millisecond, // between base and tail
+		MinSamples:  30,
+		Budget:      1.0, // no budget cap: if collapse were possible it would be unconstrained
+		Oracle:      fakeOracle{warm: false},
+	})}, primary, backup)
+
+	ctx := WithHedgePlan(context.Background(), HedgePlan{PrefixHash: "cold"})
+	for i := 0; i < 150; i++ {
+		es, _, err := r.Route(ctx, &canonical.Request{})
+		if err != nil {
+			t.Fatalf("route %d: %v", i, err)
+		}
+		drain(t, es)
+		es.Close()
+	}
+	waitLiveZero(t, r)
+
+	count, p95 := estKey(r.hedge, "primary|cold")
+	if count < 100 {
+		t.Fatalf("primary|cold count = %d, want >= 100", count)
+	}
+	// Base is 1ms; a collapse would pull p95 down to ~1ms. The censored lower
+	// bounds (~the 10ms hedge delay) keep it in the tail region.
+	if p95 < 8*time.Millisecond {
+		t.Errorf("primary|cold p95 = %v, want >= 8ms (tail preserved, no collapse)", p95)
+	}
+	if atomic.LoadInt64(&r.hedge.firedTotal) == 0 {
+		t.Errorf("no hedge ever fired; test did not exercise the censoring path")
+	}
+}
+
+// E33 regression: with many fast-primary routes and a steady minority of slow
+// ones, hedging must keep firing at roughly the budget rate and never wedge
+// shut. Pre-E33 the budget window recorded only timer-reaching routes, so it
+// filled with hedges and allow() jammed after `limit` fires.
+func TestHedgeBudgetDoesNotWedge(t *testing.T) {
+	primary := &tailEveryProvider{name: "primary", base: 1 * time.Millisecond, tail: 30 * time.Millisecond, everyN: 2, evs: []canonical.Event{text("p")}}
+	backup := &delayProvider{name: "backup", evs: []canonical.Event{text("b")}}
+	r := NewWithOptions(Options{Hedge: hedgeOpts(HedgeOptions{
+		StaticDelay:  8 * time.Millisecond,
+		Budget:       0.1, // window 20 => limit 2
+		BudgetWindow: 20,
+		Oracle:       fakeOracle{warm: false},
+	})}, primary, backup)
+
+	ctx := WithHedgePlan(context.Background(), HedgePlan{PrefixHash: "cold"})
+	const routes = 120
+	for i := 0; i < routes; i++ {
+		es, _, err := r.Route(ctx, &canonical.Request{})
+		if err != nil {
+			t.Fatalf("route %d: %v", i, err)
+		}
+		drain(t, es)
+		es.Close()
+	}
+	waitLiveZero(t, r)
+
+	fired := atomic.LoadInt64(&r.hedge.firedTotal)
+	// Old wedge bug: stuck at the window limit (2). Healthy: ~budget rate (10% of
+	// 120 = ~12), far above the wedge cap and not a runaway.
+	if fired < 6 {
+		t.Errorf("fired_total = %d over %d routes; budget wedged shut (limit was 2)", fired, routes)
+	}
+	if fired > 40 {
+		t.Errorf("fired_total = %d over %d routes; hedging ran away past the ~10%% budget", fired, routes)
+	}
+}
