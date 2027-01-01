@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Reproduce the select-full-vs-rag follow-up-turn failure against Gemini, and
 reveal the raw OpenAI-format upstream response (STEP-17, commit 3a).
 

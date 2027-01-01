@@ -167,6 +167,8 @@ Incidents that tested these decisions are logged in [`INCIDENTS.md`](INCIDENTS.m
 
 This is the clean, guarded, pre-registered confirmation that **only the gap-aware delay cuts a 10% synthetic tail** — the exact question D28.1 exists to answer. Runs 1, 2 and the exploratory grid stay reported unchanged.
 
+*Provenance note.* During this run the **gateway and sweep code were clean at `8b142c5`** (the pre-registration commit); the only uncommitted file was the analysis script `scripts/hedge_run3_verdict.py`, being written in parallel — it does not touch the request path or the sweep, so the measured code is exactly `8b142c5`. The published rows predate the provenance guard and so carry no `git_sha`/`dirty` field. That near-miss (a dirty tree at run time, even if only the analysis helper) is **why `hedgesweep` now refuses a dirty tracked tree unless `-allow-dirty`** and stamps `git_sha`/`dirty` into every row, mirroring flux-bench — future hedge runs get the same committed-clean-code guarantee the eval rows already have.
+
 ---
 ## Measurements log
 Moved to `18-MEASUREMENTS-LOG.md`.

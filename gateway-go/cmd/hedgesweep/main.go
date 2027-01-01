@@ -27,6 +27,7 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +40,8 @@ type armResult struct {
 	Tail        float64            `json:"tail_frac"`
 	ColdFrac    float64            `json:"cold_frac"`
 	Budget      float64            `json:"budget"`
+	GitSha      string             `json:"git_sha"`                // short HEAD at run time (provenance; mirrors flux-bench results.py)
+	Dirty       bool               `json:"dirty,omitempty"`        // true if the tracked tree was dirty (only with -allow-dirty)
 	Seed        int64              `json:"seed,omitempty"`         // chaos seed the gateway ran with (provenance; pooled in -pareto)
 	Rule        string             `json:"rule,omitempty"`         // hedge delay rule label: "p95" | "gap"
 	GatewayRule string             `json:"gateway_rule,omitempty"` // delay_rule read back from /debug/hedge (guard)
@@ -80,6 +83,7 @@ func main() {
 	rule := flag.String("rule", "", "hedge delay rule label recorded in the row: p95 | gap")
 	pareto := flag.Bool("pareto", false, "with -compare: print the EXPLORATORY per-tail Pareto table (pools seeds by tail×budget×rule; no verdicts)")
 	snap := flag.Bool("snap", false, "print /debug/hedge cold-key snapshots before/mid/after the measured window (delay source, delay, gap probe)")
+	allowDirty := flag.Bool("allow-dirty", false, "run on a dirty tracked tree; the rows and the provenance are stamped dirty (mirrors flux-bench --allow-dirty)")
 	flag.Parse()
 
 	if *compare != "" {
@@ -104,6 +108,17 @@ func main() {
 		return
 	}
 
+	// Provenance + dirty-tree guard, same contract as flux-bench (evals/fluxbench/
+	// results.py): a published row's git_sha must name the exact committed, clean
+	// code that produced it, so refuse a dirty tree unless -allow-dirty (which stamps
+	// the rows and is never published clean).
+	sha := gitSha()
+	dirty := treeDirty()
+	if dirty && !*allowDirty {
+		fmt.Fprintln(os.Stderr, "refusing to run on a dirty tree; commit or pass -allow-dirty")
+		os.Exit(1)
+	}
+
 	res, err := runArm(*gw, *key, *arm, *rule, *tail, *coldFrac, *budget, *n, *warmup, *rps, *snap)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "run:", err)
@@ -111,6 +126,8 @@ func main() {
 	}
 	res.Seed = *seed
 	res.Rule = *rule
+	res.GitSha = sha
+	res.Dirty = dirty
 	if err := appendJSONL(*out, res); err != nil {
 		fmt.Fprintln(os.Stderr, "write:", err)
 		os.Exit(1)
@@ -366,6 +383,30 @@ func pctl(xs []float64, p float64) float64 {
 		rank = len(xs) - 1
 	}
 	return xs[rank]
+}
+
+// gitSha returns the short HEAD sha, or "unknown" if git is unavailable (mirrors
+// flux-bench results.git_sha). Provenance only — never drives behaviour.
+func gitSha() string {
+	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	if err != nil {
+		return "unknown"
+	}
+	if s := strings.TrimSpace(string(out)); s != "" {
+		return s
+	}
+	return "unknown"
+}
+
+// treeDirty reports whether tracked files have uncommitted changes. Ignored paths
+// (evals/results/*.jsonl scratch) don't count — git status --porcelain hides them
+// (mirrors flux-bench results.tree_dirty).
+func treeDirty() bool {
+	out, err := exec.Command("git", "status", "--porcelain").Output()
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) != ""
 }
 
 func appendJSONL(path string, res armResult) error {

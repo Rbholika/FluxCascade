@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """D28.1 Run-3 mechanical verdict (pre-registered in 06-DECISIONS D28.1, 8b142c5).
 
 Reads a hedge-sweep JSONL with arms off|p95|gap at tails 3% and 10% (one seed),
