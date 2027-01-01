@@ -65,10 +65,12 @@ func main() {
 	rps := flag.Int("rps", 40, "target requests per second")
 	out := flag.String("out", "../evals/results/hedge-sweep.jsonl", "JSONL results file to append to")
 	compare := flag.String("compare", "", "instead of running, read this JSONL and print the per-tail arms tables + verdicts")
+	metric := flag.String("metric", "p99", "verdict metric for -compare: p99 (run 1, bootstrap p99-drop) | exceedance (run 2, P(TTFT>exceed-ms) with Wilson CIs)")
+	exceedMs := flag.Float64("exceed-ms", 100, "exceedance threshold in ms for -metric exceedance (run-2 pre-registered value = 100)")
 	flag.Parse()
 
 	if *compare != "" {
-		if err := printCompare(*compare); err != nil {
+		if err := printCompare(*compare, *metric, *exceedMs); err != nil {
 			fmt.Fprintln(os.Stderr, "compare:", err)
 			os.Exit(1)
 		}
@@ -261,7 +263,7 @@ func appendJSONL(path string, res armResult) error {
 // printCompare reads the JSONL, keeps the LAST row per (tail, arm), and prints
 // one arms table + verdict per tail fraction. The verdict is read mechanically
 // from the D28 thresholds.
-func printCompare(path string) error {
+func printCompare(path, metric string, exceedMs float64) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -297,8 +299,14 @@ func printCompare(path string) error {
 	sort.Float64s(tails)
 
 	armOrder := []string{"off", "default", "skipwarm", "static"}
+	exceedance := metric == "exceedance"
 	fmt.Println("D28 hedge confirmatory sweep — synthetic tail+jitter, mock-only, $0")
-	fmt.Println("thresholds (unchanged): p99↓≥25% AND bootstrap-95%-CI-lower>0 AND p50 regression≤5% AND extra-request-rate≤budget AND wasted-input≤10%")
+	if exceedance {
+		fmt.Printf("RUN 2 (pre-registered): metric = tail-exceedance P(TTFT>%.0fms) per arm, Wilson 95%% CI\n", exceedMs)
+		fmt.Println("accept iff exceedance(arm) ≤ 0.5×exceedance(off) AND Wilson CIs non-overlapping AND p50 reg≤5% AND extra-req≤budget AND wasted-input(PROXY)≤10%")
+	} else {
+		fmt.Println("RUN 1: thresholds (unchanged) — p99↓≥25% AND bootstrap-95%-CI-lower>0 AND p50 regression≤5% AND extra-request-rate≤budget AND wasted-input≤10%")
+	}
 	for _, tf := range tails {
 		off, haveOff := rows[key{tf, "off"}]
 		fmt.Printf("\n=== tail = %.0f%% ===\n", tf*100)
@@ -322,7 +330,11 @@ func printCompare(path string) error {
 			if !ok {
 				continue
 			}
-			printVerdict(off, r)
+			if exceedance {
+				printExceedanceVerdict(off, r, exceedMs)
+			} else {
+				printVerdict(off, r)
+			}
 		}
 	}
 	fmt.Println("\npost-hoc interpretation (NOT part of the verdict) goes in a separate labelled section of the report.")
@@ -352,6 +364,62 @@ func printVerdict(off, r armResult) {
 	fmt.Printf("      p99 drop=%.1f%% [%s]  CI95=[%.1f%%,%.1f%%] [%s]  p50 reg=%.1f%% [%s]  extra-req=%.1f%% vs budget %.1f%% [%s]  wasted-input=%.1f%% [%s]\n",
 		p99Drop*100, pass(cP99), lo*100, hi*100, pass(cCI), p50Reg*100, pass(cP50), r.HedgedRate*100, r.Budget*100, pass(cBudget), wasted*100, pass(cWaste))
 	fmt.Printf("      (budget read from /debug/hedge; wasted-input is a PROXY = hedged-rate × equal-size prompt — cancelled calls report no usage)\n")
+}
+
+// wilson returns the Wilson score 95% CI (z=1.96) for a binomial proportion:
+// k successes in n trials. Chosen over the normal approximation because it
+// behaves for the small exceedance proportions here (a few % of n=1000).
+func wilson(k, n int) (p, lo, hi float64) {
+	if n == 0 {
+		return 0, 0, 0
+	}
+	const z = 1.96
+	p = float64(k) / float64(n)
+	nf := float64(n)
+	den := 1 + z*z/nf
+	center := (p + z*z/(2*nf)) / den
+	half := (z * math.Sqrt(p*(1-p)/nf+z*z/(4*nf*nf))) / den
+	return p, center - half, center + half
+}
+
+// exceedCount counts TTFT samples strictly above thr (ms).
+func exceedCount(ttfts []float64, thr float64) int {
+	c := 0
+	for _, v := range ttfts {
+		if v > thr {
+			c++
+		}
+	}
+	return c
+}
+
+// printExceedanceVerdict is run 2's pre-registered rule: tail-exceedance
+// P(TTFT > exceedMs) with Wilson 95% CIs. Accept iff exceedance(arm) is at most
+// half of off's AND the Wilson intervals do not overlap (arm upper < off lower),
+// with the same p50 / budget / wasted-PROXY side constraints as run 1.
+func printExceedanceVerdict(off, r armResult, exceedMs float64) {
+	kOff, nOff := exceedCount(off.TTFTs, exceedMs), len(off.TTFTs)
+	kR, nR := exceedCount(r.TTFTs, exceedMs), len(r.TTFTs)
+	eOff, offLo, offHi := wilson(kOff, nOff)
+	eR, rLo, rHi := wilson(kR, nR)
+	p50Reg := (r.P50 - off.P50) / off.P50
+	wasted := r.HedgedRate
+
+	cHalf := eR <= 0.5*eOff+1e-12
+	cNonOverlap := rHi < offLo // arm's upper CI below off's lower CI
+	cP50 := p50Reg <= 0.05
+	cBudget := r.HedgedRate <= r.Budget+1e-9
+	cWaste := wasted <= 0.10
+	accept := cHalf && cNonOverlap && cP50 && cBudget && cWaste
+	verdict := "REJECT"
+	if accept {
+		verdict = "ACCEPT"
+	}
+	fmt.Printf("  %-9s -> %s\n", r.Arm, verdict)
+	fmt.Printf("      exceed(off)=%.1f%% [%.1f,%.1f]  exceed(%s)=%.1f%% [%.1f,%.1f]  ≤½off [%s]  CIs non-overlap [%s]\n",
+		eOff*100, offLo*100, offHi*100, r.Arm, eR*100, rLo*100, rHi*100, pass(cHalf), pass(cNonOverlap))
+	fmt.Printf("      p50 reg=%.1f%% [%s]  extra-req=%.1f%% vs budget %.1f%% [%s]  wasted-input(PROXY)=%.1f%% [%s]\n",
+		p50Reg*100, pass(cP50), r.HedgedRate*100, r.Budget*100, pass(cBudget), wasted*100, pass(cWaste))
 }
 
 func pass(ok bool) string {

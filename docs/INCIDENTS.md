@@ -691,7 +691,7 @@ section records the checks that caught problems by design. Counts match the summ
 - **Fix:** a hedge-eligible route whose primary wins (or fails over) before the timer now records a non-hedge against the window (deferred in `routeHedged`). The window's denominator is every eligible route again, and hedging sustains at ≈ the budget rate. **This invalidated the first confirmatory attempt; those rows were cleared and the sweep re-run** before the E32 commit (`04f1fc4`).
 - **Test/guardrail:** `TestHedgeBudgetDoesNotWedge` — many fast-primary routes plus a steady minority of slow ones; asserts `fired_total` keeps climbing past the window limit (never wedges) and does not run away past the budget.
 - **Lesson:** "A rate's denominator must be the whole population it rations, not the subset that reached the decision point."
-- **Status:** **fixed** (Phase 3) · **Severity:** correctness.
+- **Status:** **fixed** (Phase 3) · **Severity:** correctness · **Category:** method (invalidated a confirmatory run).
 
 ### E34 — hedge estimator censored its own tail → percentile delay collapsed (superseded 04f1fc4's rows)
 - **Phase/step:** Phase 3 (D28 hedge, post-`04f1fc4` review).
@@ -701,9 +701,11 @@ section records the checks that caught problems by design. Counts match the summ
 - **Root cause:** right-censored observations treated as missing-at-random. A cancelled attempt is not "no data"; it is "TTFT ≥ time-at-cancel", and discarding it biases the estimator toward the fast samples that were *allowed* to finish.
 - **Fix:** each provider's estimator takes **only that provider's own samples**, and a loser cancelled by a winning hedge is fed back under **its own key** as a **right-censored lower bound = time-at-cancel** (`reapLosers`). A loser that produced content before cancel records its real TTFT; a genuine failure (429/5xx/cut) records nothing; a client-abort/failure reap (no winner) records nothing. **Chosen: record the lower bound, not exclude** — excluding *is* the censoring that collapses; the lower bound preserves the tail mass, because when the tail is fat the hedge fires at a delay already inside the tail, so the recorded bound lands in the tail and p95 stays there. Before `min_samples` the static fallback sets the *delay* only; it does not feed winner-TTFTs into a key it is standing in for, so the estimator still fills with clean own-samples.
 - **Test/guardrail:** `TestHedgeBackupWinCensorsPrimaryOwnKey` (backup-win writes the censored lower bound to the primary's key, never the winner's ttft, never the winner's key); `TestHedgeNoFeedbackCollapseAtFatTail` (10% tail ⇒ primary p95 stays in the tail region, no collapse).
-- **Caveat:** the cache-aware mock encodes D28's "warm ⇒ no tail" assumption, so the re-run validates the **mechanism**, not that assumption. The final confirmatory rows — `evals/results/published/2027-01-01_hedge-confirmatory_3e6b713.jsonl` — **supersede `04f1fc4`'s** (which were never published).
+- **Caveat (the fix is approximate):** we record the censored lower bound **as if it were an exact sample**. That is adequate for the **cold p95** the delay is driven by — the censoring point sits at the hedge delay, and a percentile only needs the *rank* of samples around it, which the lower bound preserves — but it **biases a warm p99 low** (a warm key whose real tail exceeds the delay has that tail recorded at the delay, not its true value). The statistically proper treatment is a **survival estimator (Kaplan–Meier)** over the censored samples; it is **not implemented** (the cold-p95 delay, which is what D28 actually uses, does not need it). Flagged here so the shortcut is on the record.
+- **Caveat (mock):** the cache-aware mock encodes D28's "warm ⇒ no tail" assumption, so the re-run validates the **mechanism**, not that assumption. The final confirmatory rows — `evals/results/published/2027-01-01_hedge-confirmatory_3e6b713.jsonl` — **supersede `04f1fc4`'s** (which were never published).
 - **Lesson:** "A cancelled probe is censored data, not absent data — drop it and your estimator learns only from the samples you let finish."
-- **Status:** **fixed** (Phase 3) · **Severity:** correctness.
+- **Lesson (verdict metric):** "A **percentile-bootstrap CI on p99 is unstable for bimodal data at the mass boundary** — at a 3% tail the slow mode is ~1.5% of all requests, so p99 lands on the discontinuity and resamples straddle it; the point drop is ~92% yet the CI-lower is ≤ 0. For a bimodal tail, prefer a **proportion metric** (tail-exceedance `P(TTFT>threshold)` with a Wilson CI) over a percentile — hence D28's pre-registered Run 2."
+- **Status:** **fixed** (Phase 3) · **Severity:** correctness · **Category:** method (the bug corrupted a measurement).
 
 ## F · Provider protocol
 
@@ -870,8 +872,8 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | E30 | M7 baseline didn't share failover prefix | method | data-integrity | fixed | `a566c9a` |
 | E31 | loadgen synthetic tools not in catalog → passthrough forwarded 1 tool, not 40 | method | data-integrity | fixed | Phase 3 (real-catalog loadgen) |
 | E32 | hedge pilot verdict relabelled post-hoc + p50 cost unmeasured | method | data-integrity | fixed | Phase 3 (warmth off critical path) |
-| E33 | hedge budget denominator counted only timer-reaching routes → wedged shut | correctness | correctness | fixed | Phase 3 (`04f1fc4`) |
-| E34 | hedge estimator censored its own tail → percentile delay collapsed | correctness | correctness | fixed | Phase 3 (censored lower bound) |
+| E33 | hedge budget denominator counted only timer-reaching routes → wedged shut | method | correctness | fixed | Phase 3 (`04f1fc4`) |
+| E34 | hedge estimator censored its own tail → percentile delay collapsed | method | correctness | fixed | Phase 3 (censored lower bound) |
 | F1 | Gemini follow-up died (thought_signature) | protocol | correctness | fixed | `2c53068`→`d5cf2cf`→`176e97d`/`786ac4b` |
 | F2 | Groq llama-3.3-70b unavailable → gpt-oss-20b | protocol | correctness | fixed | `5106256` |
 | F3 | full_catalog infeasible on Groq TPM → M2 on Gemini | protocol | data-integrity | fixed | `5106256`/`126f4c4` |
