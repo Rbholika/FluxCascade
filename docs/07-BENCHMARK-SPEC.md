@@ -109,3 +109,53 @@ Fixed seeds; config hash in every row; result file name `<date>_<scenario>_<sha>
 | Tool-RAG per task | – | – | TBD | TBD |
 
 **Table B — Tokens & cost per task** · **Table C — Latency** · **Table D — Resilience & failover tax** · **Table E — Cascade (stretch)**: same pattern, every cell TBD, labeled mock/real and N.
+
+## 7.8 Run lifecycle (dry-run → budget guard → --go → rows → analyze)
+```mermaid
+sequenceDiagram
+  participant Op as Operator
+  participant FB as flux-bench
+  participant BG as Budget guard
+  participant GW as Gateway + provider/mock
+  participant RES as results/*.jsonl
+  participant AZ as analyze.py
+  Op->>FB: make bench SCENARIO=... (dry-run, default)
+  FB->>BG: plan real requests vs limits.yaml
+  alt plan > FLUX_BENCH_MAX_REAL_REQUESTS (e.g. 74 > 60)
+    BG-->>Op: ABORT, nothing sent (budget guard)
+  else within budget
+    Op->>FB: re-run with --go
+    Note over FB: dirty-tree guard — refuse unless clean (or --allow-dirty ⇒ sha "dirty")
+    loop each task / turn
+      FB->>GW: chat request
+      GW-->>FB: response + X-Flux headers
+      FB->>RES: append git_sha-stamped row
+    end
+    Op->>AZ: analyze.py (clean tree)
+    AZ->>RES: read rows, classify (see 7.9)
+    AZ-->>Op: README tables + counts → results/published/ → docs/18
+  end
+```
+
+## 7.9 Result-row classification (what gets scored)
+`evals/analyze.py` splits rows before computing M2/M6. Pre-registered exclusions first, then the revised post-hoc pass; an **injected**-chaos 429 is the treatment and stays scored.
+```mermaid
+stateDiagram-v2
+  [*] --> Received
+  Received --> Infeasible: cell over token budget
+  Received --> RateLimited: genuine provider 429 (not injected chaos)
+  Received --> CtxRisk: Ollama context-shift risk
+  Received --> TruncatedOutput: finish_reason=length
+  Received --> Candidate: none of the above
+  Candidate --> PipelineError: 200 empty/partial body (mid-stream cut)
+  Candidate --> CapTruncated: output==max_tokens, no length flag
+  Candidate --> Scored: counts toward M2/M6 (injected-chaos 429 lands here)
+  Infeasible --> [*]: counted, excluded
+  RateLimited --> [*]: counted, excluded
+  CtxRisk --> [*]: counted, excluded
+  TruncatedOutput --> [*]: counted, excluded
+  PipelineError --> [*]: counted, excluded (revised)
+  CapTruncated --> [*]: counted, excluded (revised)
+  Scored --> [*]
+```
+Incidents behind these branches: [E10] (cap-truncation), [E13] (injected-chaos must stay scored), [D2]/[E2] (ctx_risk), [C7] (pipeline_error).

@@ -8,7 +8,7 @@ erDiagram
   ROLES }o--o{ TOOLS : "bit i of role_mask (no join table, D13)"
   MCP_SERVERS ||--o{ TOOLS : provides
   ROLES {
-    smallint bit PK "0..63"
+    smallint bit PK "0..62 (CHECK; bit 63 reserved, signed bigint)"
     text name UK
     text description
   }
@@ -30,9 +30,11 @@ erDiagram
     boolean synthetic
     boolean is_core "member of core set"
     vector embedding "384-d, bge-small"
+    tsvector tsv "GENERATED ALWAYS from search_text"
     timestamptz created_at
   }
 ```
+**Indexes (`004_indexes.sql`, verified against the code):** `tools_tsv_gin` — GIN on the generated `tsv` (fts modes); `tools_search_bm25` — ParadeDB `USING paradedb (id, search_text)` (bm25 mode, pg_search 0.28.4, key column first); **no HNSW/IVFFlat index** — vector search is an exact scan (D13), so the `role_mask & $mask` RBAC predicate stays a correct WHERE post-filter and a selective mask can never return fewer than *k* rows.
 
 ## 4.2 DDL (design draft; final DDL is written in STEP-05)
 ```sql

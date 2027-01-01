@@ -33,7 +33,7 @@ flowchart TB
     RT[Router<br/>breaker + TTFT timer]
     TP[Transpiler<br/>canonical ↔ wire]
     CH[Chaos decorator]
-    SC[Scorer / cascade<br/>stretch]
+    SC[Scorer / cascade<br/>stretch — NOT built]
   end
   subgraph Retrieval["retrieval-py (FastAPI)"]
     EMB[fastembed ONNX<br/>bge-small 384-d]
@@ -65,7 +65,7 @@ flowchart LR
   subgraph Windows
     OL[Ollama app<br/>:11434<br/>started only for real runs]
   end
-  subgraph WSL2["WSL2 (Ubuntu)"]
+  subgraph Host["Host OS — native (measured machine: windows/amd64, go1.26.4; WSL2 also works)"]
     GW[gateway :8080<br/>native Go]
     RP[retrieval-py :8090<br/>native uvicorn]
     MK[mockupstream :8081/:8082<br/>native Go]
@@ -79,9 +79,9 @@ flowchart LR
   GW --> RP --> P
   GW --> R
   GW --> MK
-  GW -->|mirrored networking| OL
+  GW -->|localhost :11434| OL
   GW -->|HTTPS| Cloud[(Groq / Gemini)]
-  GW -.OTLP.-> J
+  GW -.OTLP 127.0.0.1:4318.-> J
   BN --> GW
 ```
 
@@ -102,3 +102,64 @@ flowchart LR
 | Resilience | Breaker, TTFT SLA, failover | M6 completion under chaos |
 | Observability | OTel spans for every hop | Jaeger screenshots in README |
 | Low footprint | Infra-only compose, ONNX, mocks by default | `09-RESOURCE-BUDGET.md` |
+
+## 2.6 Data-flow diagrams
+
+### Level 0 (context)
+```mermaid
+flowchart LR
+  agent([Agent / flux-bench]):::ext
+  prov([Upstream providers<br/>Groq / Ollama / Gemini / mock]):::ext
+  P0((FluxCascade<br/>gateway + retrieval))
+  cat[(Tool catalog + embeddings<br/>Postgres)]
+  work[(Working set<br/>Redis: task sets, refs)]
+  res[/Result rows + docs 18/]
+  agent -->|chat / tool calls| P0
+  P0 -->|transpiled request| prov
+  prov -->|stream| P0
+  P0 -->|response + X-Flux headers| agent
+  P0 <--> cat
+  P0 <--> work
+  P0 -->|bench rows| res
+  classDef ext stroke-dasharray:4 3;
+```
+
+### Level 1 (processes & stores)
+```mermaid
+flowchart TB
+  agent([Agent / flux-bench]):::ext
+  prov([Upstream / mock]):::ext
+  jg([Jaeger]):::ext
+  subgraph FC[FluxCascade]
+    P1[1. Auth to role mask]
+    P2[2. Tool selection<br/>toolsel + retrieval-py]
+    P3[3. Compile + offload<br/>compiler + offload]
+    P4[4. Route + transpile<br/>router + breaker + transpile]
+    P5[5. Deref loop]
+    P6[6. Telemetry / header writer]
+  end
+  pg[(Postgres:<br/>tools, roles, embeddings)]
+  rd[(Redis:<br/>task sets, ref blobs)]
+  agent --> P1 --> P2
+  P2 -->|query + role_mask| pg
+  P2 <--> rd
+  P1 --> P3 --> P4 --> prov
+  prov --> P4 --> P5
+  P3 <--> rd
+  P5 <--> rd
+  P4 --> P6 -.OTLP.-> jg
+  P4 --> agent
+  classDef ext stroke-dasharray:4 3;
+```
+
+### Eval data lineage (how a number reaches the README)
+```mermaid
+flowchart LR
+  ds[/datasets evals data/] --> run[flux-bench run]
+  run -->|git_sha-stamped rows| raw[/evals results jsonl/]
+  raw -->|analyze.py, clean tree| pub[/results published/]
+  pub --> m18[[docs/18-MEASUREMENTS-LOG.md]]
+  m18 --> rm[[README results block]]
+  rm -. check_numbers.py CI gate .-> m18
+```
+> Every README results number must appear in `docs/18`; `check_numbers.py` fails CI otherwise (the lineage guard — Guardrails in [INCIDENTS](INCIDENTS.md)).

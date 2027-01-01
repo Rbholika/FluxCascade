@@ -21,11 +21,49 @@ gateway-go/
     offload/      content-addressed ref:// blobs + projections
     deref/        bounded flux_deref loop
     session/      Redis store: task tool sets, refs, last compiled snapshot
-    scorer/       Scorer interface, heuristic, ollama, (jev) – stretch
-    redact/       SSE secret redaction with cross-chunk window – stretch
     telemetry/    OTel setup, span helpers, header writer
+    # PLANNED, not in the tree (stretch STEP-18+):
+    #   scorer/     Scorer interface, heuristic, ollama, (jev)
+    #   redact/     SSE secret redaction with cross-chunk window
 ```
 Dependency rule: `httpapi → {toolsel, compiler, deref, router} → {provider, transpile, session} → canonical`. Nothing imports `httpapi`. `canonical` imports nothing internal.
+
+### Gateway component diagram (one chat turn)
+Each node is a real package under `gateway-go/internal/`; dashed nodes are out-of-process.
+```mermaid
+flowchart TB
+  subgraph gw["gateway-go/internal"]
+    direction TB
+    httpapi["httpapi<br/>handlers + auth→role mask"]
+    transpile["transpile/{openai,anthropic}<br/>wire ↔ canonical + SSE"]
+    toolsel["toolsel<br/>4 strategies + task-set cache"]
+    compiler["compiler<br/>stable-prefix + prefix hash"]
+    offload["offload<br/>ref:// blobs + projections"]
+    deref["deref<br/>flux_deref loop (≤2 hops)"]
+    router["router<br/>candidate order + TTFT timer"]
+    breaker["breaker<br/>circuit breaker (per provider)"]
+    chaos["chaos<br/>Provider decorator (bench)"]
+    provider["provider/*<br/>groq · ollama · gemini · mock"]
+    session["session<br/>Redis store"]
+    canonical["canonical<br/>neutral types"]
+    telemetry["telemetry<br/>OTel + X-Flux header writer"]
+  end
+  RET["retrieval-py :8090"]:::ext
+  RDB[("Redis")]:::ext
+  UP["upstream provider / mock"]:::ext
+  JG["Jaeger :4318"]:::ext
+
+  httpapi --> transpile --> canonical
+  httpapi --> toolsel --> RET
+  toolsel <--> session
+  httpapi --> compiler --> offload --> session
+  offload --> deref --> router
+  router --> breaker
+  router --> chaos --> provider --> UP
+  session <--> RDB
+  httpapi -.-> telemetry -.-> JG
+  classDef ext stroke-dasharray:4 3;
+```
 
 ## 3.2 Core types (sketch)
 ```go
@@ -186,6 +224,19 @@ classDiagram
   Candidate o-- Provider
   Candidate o-- Breaker
 
+  %% provider/provider.go: typed upstream errors the router classifies
+  class RejectedError {
+    +Status int
+    +Message string
+  }
+  class RateLimitError {
+    +RetryAfter Duration
+  }
+  note for RejectedError "provider.go:49 — a real upstream 4xx is returned with its status (C5), never collapsed to 503"
+  note for RateLimitError "provider.go:73 + ErrRateLimited — if EVERY attempt is a 429 the Router returns 429 + max(Retry-After) (C6), else all_providers_failed 503"
+  Router ..> RejectedError : classifies
+  Router ..> RateLimitError : aggregates
+
   class Transpiler {
     <<interface>>
     +DecodeRequest(body) Request
@@ -219,7 +270,9 @@ classDiagram
   Scorer <|.. HeuristicScorer
   Scorer <|.. OllamaScorer
   Scorer <|.. JevScorer
+  note for Scorer "PLANNED, NOT BUILT (stretch STEP-18+): no internal/scorer package exists yet"
 ```
+> The `Scorer` hierarchy above is a **planned** design (D3/D4 stretch); there is no `internal/scorer` package in the tree. Everything else in this diagram maps to a real package under `gateway-go/internal/`.
 
 ## 3.5 Circuit breaker (D23)
 ```mermaid
@@ -422,4 +475,38 @@ sequenceDiagram
   G->>U: Stream (hop 1, + deref result)
   U-->>G: final answer / client tool calls
   G-->>A: streamed response
+```
+
+### All attempts rate-limited → 429 + Retry-After (incident C6)
+```mermaid
+sequenceDiagram
+  participant A as Agent
+  participant G as Gateway (router)
+  participant P1 as Primary (Groq)
+  participant P2 as Backup (Ollama)
+  A->>G: chat request
+  G->>P1: Stream
+  P1-->>G: 429 (Retry-After: 5)
+  Note over G: breaker.Failure(); cooldown = max(cooldown, 5s)
+  G->>P2: Stream (failover, before first byte)
+  P2-->>G: 429 (Retry-After: 7)
+  Note over G: every attempt was ErrRateLimited →<br/>aggregate is rate_limited, not all_providers_failed
+  G-->>A: 429 rate_limited + Retry-After: 7
+```
+
+### Gemini thought_signature round-trip (incident F1)
+```mermaid
+sequenceDiagram
+  participant A as Agent
+  participant G as Gateway
+  participant Ge as Gemini
+  A->>G: turn 1 (tool request)
+  G->>Ge: EncodeRequest (canonical → OpenAI wire)
+  Ge-->>G: tool_call + extra_content.google.thought_signature
+  G-->>A: tool_call with extra_content preserved (chat_openai.go:171)
+  Note over A: agent executes the tool, echoes extra_content back
+  A->>G: turn 2 (assistant tool_call + tool result)
+  G->>Ge: EncodeRequest — thought_signature carried upstream
+  Ge-->>G: 200 (no "missing thought_signature" 400)
+  G-->>A: final answer
 ```

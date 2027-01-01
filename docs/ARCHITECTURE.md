@@ -75,8 +75,8 @@ flowchart TD
 | Router | `internal/router` + `internal/breaker` | Candidate order, own circuit breaker, TTFT SLA, failover before first byte | D11, D23 |
 | Providers | `internal/provider/*` | Groq, Ollama, Gemini, mock clients; error mapping | D17 |
 | Chaos | `internal/chaos` | Seeded fault-injecting Provider decorator | D17 |
-| Scorer / cascade | `internal/scorer`, `router/cascade.go` | Stretch: concurrent draft + scorer with cancellation | D3, D4 |
-| Redaction | `internal/redact` | Stretch: cross-chunk secret redaction | T4 |
+| Scorer / cascade | _(not built — planned `internal/scorer`, `router/cascade.go`)_ | Stretch (STEP-18+, deferred): concurrent draft + scorer with cancellation | D3, D4 |
+| Redaction | _(not built — planned `internal/redact`)_ | Stretch (deferred): cross-chunk secret redaction | T4 |
 | Telemetry | `internal/telemetry` | OTel traces, header writer | — |
 | flux-bench + agent | `evals/` | Reference agent, mock MCP tools, scenarios, results, analysis | D8, D16, D19, D20 |
 
@@ -110,13 +110,13 @@ flowchart TD
 | Deref limit reached | loop counter | final note to client, span flag |
 
 ## 8. Deployment (development)
-Infra in Docker Compose (profiles `core`: Postgres + Redis, `obs`: Jaeger, all memory-capped); gateway, mock upstreams, retrieval-py and flux-bench run natively in WSL; Ollama runs on Windows or WSL only for real-provider runs. Details and limits: `02-HLD.md` §2.3, `09-RESOURCE-BUDGET.md`.
+Infra in Docker Compose (profiles `core`: Postgres + Redis, `obs`: Jaeger, all memory-capped); gateway, mock upstreams, retrieval-py and flux-bench run **natively on the host** (the measured machine is native Windows/amd64 driven from Git Bash, per `docs/18`; WSL2 also works); Ollama runs natively only for real-provider runs. Details and limits: `02-HLD.md` §2.3, `09-RESOURCE-BUDGET.md`.
 
 ## 9. Extension points
 - New provider: implement `provider.Provider` (+ a transpiler if it's a new wire format).
 - New retrieval mode: add a CTE in retrieval-py and a mode name; the ablation picks it up.
 - New selection strategy: implement `toolsel.Strategy`; add it to the strategy-sweep scenario.
-- New scorer: implement `scorer.Scorer`; select with `FLUX_SCORER`.
+- New scorer _(planned, not built)_: implement `scorer.Scorer`; select with `FLUX_SCORER`.
 - New chaos profile: config only.
 
 ## 10. Not in this architecture (v1)

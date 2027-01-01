@@ -309,6 +309,8 @@ Beyond the design set (start at [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), 
 - **[`docs/COST-ANALYSIS.md`](docs/COST-ANALYSIS.md)** — money, compute and resources: $0 provider spend, measured API usage, local footprint, and at-scale formulas (prices `TBD`).
 - **[`docs/RESULTS-ANALYSIS.md`](docs/RESULTS-ANALYSIS.md)** — the full results narrative with pre-registered-vs-revised scoring.
 
+**Diagrams (Mermaid, code-traceable).** System context / containers / deployment / data-flow (L0+L1): [`docs/02-HLD.md`](docs/02-HLD.md). Gateway component diagram, class/UML (Provider, Router, `RejectedError`/`RateLimitError`, transpiler, stores), circuit-breaker state, and sequences (task start, offloading, failover, **all-429 → 429**, **Gemini thought_signature**, deref): [`docs/03-LLD.md`](docs/03-LLD.md). ER diagram + indexes: [`docs/04-DATABASE-SCHEMA.md`](docs/04-DATABASE-SCHEMA.md). Bench run lifecycle + row-classification state machine: [`docs/07-BENCHMARK-SPEC.md`](docs/07-BENCHMARK-SPEC.md). Request pipeline: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
 ## Reproducing the numbers
 
 1. `make up migrate seed`, start retrieval (`make run-ret`), then `make bench SCENARIO=<name>` — the harness starts its own gateway + mock per condition, so nothing else is started by hand for a mock run.

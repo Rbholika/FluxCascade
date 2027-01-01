@@ -9,6 +9,14 @@ pitfall links an [INCIDENTS](INCIDENTS.md) ID. Papers are cited by title/author/
 (no URL unless the repo already has one). Where a concept is **not implemented** (stretch)
 it says so.
 
+**Diagrams.** The visual companions to these concepts are Mermaid diagrams in the design
+docs, each element traceable to a file path: system context / containers / deployment /
+data-flow in [02-HLD](02-HLD.md); gateway component, class/UML, circuit-breaker state and
+the request sequences (including all-429 → 429 and the Gemini thought_signature round-trip)
+in [03-LLD](03-LLD.md); the ER diagram in [04-DATABASE-SCHEMA](04-DATABASE-SCHEMA.md); and
+the bench run lifecycle + row-classification state machine in
+[07-BENCHMARK-SPEC](07-BENCHMARK-SPEC.md).
+
 ## Table of contents
 1. [Retrieval & ranking](#1--retrieval--ranking)
 2. [Tool virtualization](#2--tool-virtualization)

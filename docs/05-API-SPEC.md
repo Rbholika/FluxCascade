@@ -17,6 +17,8 @@
 | Header | Meaning |
 |---|---|
 | `X-Flux-Session-Id` | session used |
+| `X-Flux-Task-Id` | task id used (per_task / core_plus_search) |
+| `X-Flux-Role` | caller's resolved role name(s) |
 | `X-Flux-Provider` | provider that served the first token |
 | `X-Flux-Failover` | `0` or `1` |
 | `X-Flux-Attempts` | e.g. `groq:ttft_timeout,ollama:ok` |
@@ -24,11 +26,15 @@
 | `X-Flux-Tools-Sent` | number of tool schemas sent upstream |
 | `X-Flux-Prefix-Hash` | first 12 hex chars of the stable prefix hash |
 | `X-Flux-Offloaded-Bytes` | bytes replaced by refs in this request |
+| `X-Flux-Deref-Hops` | deref hops taken (see note) |
 | `X-Flux-Trace-Id` | OTel trace ID |
-Deref hops happen after headers are sent; their count goes into a final SSE comment line `: flux deref_hops=N` and the trace.
+
+That is the full set of 12 response headers the gateway writes (`X-Flux-Chaos` is a *request* header only). Deref hops happen after the response headers are sent, so the **final** count is also emitted in a closing SSE comment line `: flux deref_hops=N` and on the trace; the `X-Flux-Deref-Hops` header carries the count known at header-flush time.
 
 ### `POST /v1/chat/completions`: OpenAI-compatible subset
 Supported: `model` (mapped through config aliases; `flux-auto` = router decides), `messages` (system/user/assistant/tool; text content and tool calls), `tools` (function type), `tool_choice` (`auto` | `none` | named), `max_tokens`, `temperature`, `stream`. Unsupported fields → 400 naming the field (never silently dropped). The client's `tools` are the **candidate universe**, intersected with what the caller's role may see. VERIFY field shapes: https://platform.openai.com/docs/api-reference/chat
+
+**Usage.** The response `usage` object carries `prompt_tokens`, `completion_tokens`, `total_tokens`, and the gateway's own `cached_input_tokens` (the provider's prompt-cache hit, decoded from `usage.prompt_tokens_details.cached_tokens`; `0` when the provider reports none — 61523f7, incident [C8]). **Provider signatures.** A tool call's opaque provider signature (e.g. Gemini 3's `extra_content.google.thought_signature`) is carried through to the client unchanged and, on a follow-up turn, back upstream — required for Gemini multi-turn tool use (incident [F1]).
 
 ### `POST /v1/messages`: Anthropic-compatible subset
 Supported: `model`, `system` (string or text blocks), `messages` (text, `tool_use`, `tool_result` blocks), `tools`, `tool_choice`, `max_tokens`, `temperature`, `stream`. Unsupported block types (image, document, thinking) → 400. VERIFY: https://docs.claude.com/en/api/messages
@@ -52,7 +58,9 @@ The error body follows the **client's** format (OpenAI-style `{"error":{...}}` o
 |---|---|---|
 | `unauthorized` | 401 | unknown API key |
 | `unsupported_field` | 400 | field or block type outside the subset |
-| `all_providers_failed` | 503 | every candidate failed before the first byte |
+| `rate_limited` | 429 + `Retry-After` | **every** attempt was a 429 before the first byte; the client sees a 429 (not a 503) so it can pace and retry (incident [C6]) |
+| (upstream 4xx) | that 4xx | a real upstream 4xx (e.g. Gemini `400`) is returned with its own status and reason, never collapsed to 503 (incident [C5]) |
+| `all_providers_failed` | 503 | every candidate failed before the first byte (and not every failure was a 429) |
 | `retrieval_unavailable` | 503 | retrieval-py unreachable at task start, so no tool set could be selected (STEP-09; a Redis outage instead degrades to `per_turn`) |
 | `upstream_midstream` | n/a (in stream) | upstream died after the first byte |
 | `deref_limit` | n/a (final note) | max hops reached |

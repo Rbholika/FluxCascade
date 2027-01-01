@@ -18,7 +18,7 @@ Severities: **security** (an exposure or an authorization default), **data-integ
 number or dataset could have been wrong), **correctness** (the gateway would behave
 wrongly), **dev-experience** (cost time, no shipped-artifact risk).
 
-**This log holds 67 incidents** (A–G below), all **fixed** except **E28** (open). A
+**This log holds 69 incidents** (A–G below), all **fixed** except **E28** (open). A
 separate **Findings** section records a discovery that was not a bug, and a **Guardrails**
 section records the checks that caught problems by design. Counts match the summary table.
 
@@ -180,7 +180,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### B5 — FTS baseline was a straw man (AND-only)
 - **Symptom:** the lexical baseline used websearch **AND** semantics → recall@5 **0.013** ([docs/18](18-MEASUREMENTS-LOG.md)).
-- **Detected:** the ablation result was implausibly low.
+- **Detected:** external review of the build transcript.
 - **Debugging:** traced to AND-combined query terms dropping almost every match.
 - **Root cause:** AND semantics over multi-term queries.
 - **Fix:** `d10d584` — add `fts_or` (recall@5 **0.527**); keep `fts_and` labelled.
@@ -210,7 +210,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### B8 — Analyze footnote hardcoded numbers and misattributed "ANN tie-breaking"
 - **Symptom:** the footnote hardcoded numbers and blamed variance on "ANN tie-breaking".
-- **Detected:** footnote review.
+- **Detected:** external review of the build transcript.
 - **Debugging:** confirmed retrieval uses an **exact scan** ([D13](06-DECISIONS.md)), no ANN; tie-breaks are `score DESC, name ASC` / `-rrf, name`.
 - **Root cause:** an explanation invoking a mechanism that doesn't exist.
 - **Fix:** `d10d584` — compute footnote numbers from files; remove the ANN claim; document the real tie-break.
@@ -220,7 +220,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### B9 — README/analyze tables cited `-dirty` scratch files
 - **Symptom:** the first README tables drew on dirty/scratch mock files.
-- **Detected:** cross-check of README numbers vs published files.
+- **Detected:** external review of the build transcript.
 - **Debugging:** traced the cited files to scratch, not `published/`.
 - **Root cause:** tables generated before a clean publish.
 - **Fix:** `72a7b97` — clean all-mock re-run published; tables refreshed.
@@ -311,6 +311,7 @@ section records the checks that caught problems by design. Counts match the summ
 - **Status:** fixed · **Severity:** correctness.
 
 ### C8 — Gateway dropped `usage.prompt_tokens_details.cached_tokens` (bench rows showed cached=0)
+- **Phase/step:** STEP-21 (Phase 2e).
 - **Symptom:** bench rows always showed `cached_input_tokens=0`, even where a provider cached the prefix.
 - **Detected:** comparing the manual cache probe (which showed `cached_tokens`) to bench rows (0).
 - **Debugging:** traced the usage path — `transpile/openai` decoded only prompt/completion tokens; the client-facing usage had no cached field; the reference agent reads `cached_input_tokens`.
@@ -366,7 +367,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E2 — Pacer sized requests from the client body, not the upstream prompt
 - **Symptom:** the pacer estimated ~43k tokens from the client body (full candidate list), not the upstream prompt.
-- **Detected:** pacing review against actual upstream usage.
+- **Detected:** external review of the build transcript.
 - **Debugging:** compared the client-body estimate to the real `usage` per turn.
 - **Root cause:** the estimate used the wrong size.
 - **Fix:** `917b3df`/`a566c9a` — estimate the upstream prompt; `correct_last` with real `usage` (input **and** output).
@@ -416,7 +417,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E7 — Cold/warm total-latency Δ confounded by output length (temp 0.8)
 - **Symptom:** whole-request Δ (3561.8 cold / 2109.5 warm ms) mixes prompt-eval with generation length.
-- **Detected:** analysis of the M7 rows vs output tokens.
+- **Detected:** external review of the build transcript.
 - **Debugging:** isolated prompt-eval time from the server log.
 - **Root cause:** sampling temp 0.8 varies output length per call.
 - **Fix:** [docs/18](18-MEASUREMENTS-LOG.md) M7 rows / [D27](06-DECISIONS.md) — report prompt-eval component (1157.3 ms) as the clean number; keep total-latency Δ separate and labelled. (Later addressed generally by [E26].)
@@ -446,7 +447,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E10 — Cap-truncation detector gap
 - **Symptom:** `find_pr_for_file` emitted exactly 1024 output tokens (the Groq cap) with no `finish_reason=length`, scored as a model miss.
-- **Detected:** the M6 first-run row review.
+- **Detected:** external review of the build transcript.
 - **Debugging:** found output == `max_tokens` without the length flag.
 - **Root cause:** the detector trusted one truncation signal.
 - **Fix:** `003eaf0` — revised rule (b): output == `max_tokens` without `finish_reason=length` → `cap_truncated`, excluded with a reason; both scorings reported.
@@ -456,7 +457,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E11 — Strict `answer_contains` failed correct answers
 - **Symptom:** correct answers failed a literal substring check (`offload_logs` "p95", `summarize_incident` "INC-42").
-- **Detected:** the M6 per-task miss review.
+- **Detected:** external review of the build transcript.
 - **Debugging:** compared the answer text to the literal assertion.
 - **Root cause:** a brittle substring match.
 - **Fix:** `003eaf0` — a formatting-variant equivalence list (rule c), post-hoc, labelled, D20-safe; affects future runs only.
@@ -466,7 +467,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E12 — M6 1/6→2/6 rise misattributed to "temp variance"
 - **Symptom:** the re-run's M6 rise was first blamed on temperature variance.
-- **Detected:** reviewing whether rule (c) was active that run.
+- **Detected:** external review of the build transcript.
 - **Debugging:** found rule (c) was active in the re-run, not the first; the stored rows predate `final_answer`, so the cause isn't separable.
 - **Root cause:** two candidate causes, indistinguishable from stored data.
 - **Fix:** `786ac4b` — state they're not distinguishable; no causal claim; future rows record `final_answer` + per-assertion results.
@@ -486,7 +487,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E14 — "Hallucinated Slack post" overstated
 - **Symptom:** a D20 finding said the model faked a Slack post; the post actually happened (wrong channel/content) — the unsupported claim was the manifest read.
-- **Detected:** re-reading the row's assertions vs the final answer.
+- **Detected:** external review of the build transcript.
 - **Debugging:** found `message_posted` failed (wrong channel) but `tool_called: filesystem__read_file` was the real failure; the row stored names only.
 - **Root cause:** imprecise wording of which assertion failed.
 - **Fix:** `1d21fdb` (reword) + `78924ed` (record per-call tool-call args).
@@ -496,7 +497,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E15 — Per-turn latency explained wrongly as output length
 - **Symptom:** a ~500 ms per-turn p50 gap was first pinned on output length (17 extra tokens/turn).
-- **Detected:** reviewer push-back that 17 tokens can't explain ~500 ms.
+- **Detected:** external review of the build transcript (17 tokens can't explain a ~500 ms gap).
 - **Debugging:** checked deref hops (≈0 both conditions), per-task upstream-call counts (no turn >1 call), and that output tokens were per-row not per-turn — the gap is not explained at row granularity.
 - **Root cause:** an explanation the data doesn't support.
 - **Fix:** `b7cda0b`/`a9e0a6c` — hedge it ("not explained by overhead/prompt size; partly turn mix; remainder unexplained"); add per-turn instrumentation + tracing.
@@ -516,7 +517,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E17 — Pacing was RPM-only (ignored TPM)
 - **Symptom:** the client paced on requests-per-minute/day only; token limits were ignored.
-- **Detected:** budget review before the first real run.
+- **Detected:** external review of the build transcript.
 - **Debugging:** found the pacer tracked RPM/RPD but not TPM/TPD.
 - **Root cause:** a requests-only rate model.
 - **Fix:** `917b3df` — TPM/TPD-aware budget (token windows). Distinct from [E2] (which was sizing from the client body).
@@ -526,7 +527,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E18 — Feasibility was checked on the first turn only
 - **Symptom:** feasibility was checked once at turn 1; a later turn whose grown history exceeded the limit slipped through.
-- **Detected:** feasibility review for multi-turn runs.
+- **Detected:** external review of the build transcript.
 - **Debugging:** found the check ran once, not per turn.
 - **Root cause:** feasibility evaluated at task start.
 - **Fix:** `917b3df` — per-turn feasibility against the worst case.
@@ -536,7 +537,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E19 — A 429-after-retry was scored as a task failure
 - **Symptom:** a task that hit a rate limit after retries was counted as a model failure.
-- **Detected:** reviewing a rate-limited row scored as a miss.
+- **Detected:** external review of the build transcript.
 - **Debugging:** traced the missing rate-limit classification.
 - **Root cause:** no `rate_limited` category.
 - **Fix:** `917b3df` — a `rate_limited` category; handled by the exclusion rules ([C6], [E13]).
@@ -546,7 +547,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E20 — real-free-tier forced a Groq 429 on every call (Groq never ran)
 - **Symptom:** the initial real-free-tier scenario force-injected a 429 on every Groq call, so Groq never ran; `FLUX_BENCH_FORCE_FAILOVER` mislabeled the result as a cold/warm pair.
-- **Detected:** reviewing the scenario: no clean Groq turns appeared.
+- **Detected:** external review of the build transcript.
 - **Debugging:** traced the forced-failover flag applying to the baseline scenario.
 - **Root cause:** forced failover was on by default in real-free-tier.
 - **Fix:** `a0bbaf7` — Groq runs cleanly; forced failover is opt-in; the mislabeled cold/warm path removed.
@@ -556,7 +557,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E21 — An "≈2.8× F1" ratio claimed over overlapping CIs
 - **Symptom:** a draft claimed RAG beat full_catalog by ≈2.8× on F1, but the N=6 Wilson intervals overlap.
-- **Detected:** CI review before publishing.
+- **Detected:** external review of the build transcript.
 - **Debugging:** computed the Wilson intervals; they overlap.
 - **Root cause:** a ratio asserted over non-significant data.
 - **Fix:** `003eaf0` — drop the ratio; report both rates with CIs, "directional only". *(The exact ≈2.8× figure was a draft — `source: build session (not in git history)`; the committed removal is `003eaf0`.)*
@@ -566,7 +567,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E22 — Runs 1–2 (turn-1 snapshots) vs run 3 (full run) nearly shown as one trend
 - **Symptom:** M2 F1 from runs 1–2 and run 3 were nearly plotted as a 1→2→3 trend.
-- **Detected:** writing the comparability note.
+- **Detected:** external review of the build transcript.
 - **Debugging:** recognized runs 1–2 were turn-1 snapshots (follow-ups 4xx'd), run 3 the first full multi-turn — different measurement basis.
 - **Root cause:** the metric basis changed between runs.
 - **Fix:** `786ac4b`/`12a4b53` — explicit comparability note: "do not plot runs 1→2→3 as one trend".
@@ -576,7 +577,7 @@ section records the checks that caught problems by design. Counts match the summ
 
 ### E23 — Per-task token reduction inflated by full_catalog failure loops
 - **Symptom:** the headline token-reduction ratio, computed per task, was inflated because full_catalog's failure loops resend the catalog.
-- **Detected:** reviewing the per-task vs per-turn ratio.
+- **Detected:** external review of the build transcript.
 - **Debugging:** compared per-task (17.7×) and per-turn (14.3×) bases against the failure-loop behavior.
 - **Root cause:** per-task normalization rewards the baseline's own failures.
 - **Fix:** `d05c459` — lead with per-turn **14.3×**; keep per-task labelled.
@@ -605,6 +606,7 @@ section records the checks that caught problems by design. Counts match the summ
 - **Status:** fixed · **Severity:** dev-experience.
 
 ### E26 — Temperature not controlled on real runs
+- **Phase/step:** STEP-21 (Phase 2b).
 - **Symptom:** real runs didn't pin sampling temperature, leaving output length (and the M7 total-latency Δ, [E7]) uncontrolled.
 - **Detected:** reviewing the temp-0.8 confound and the request path.
 - **Debugging:** confirmed canonical + both wires could carry `temperature` but the bench never set it.
@@ -615,6 +617,7 @@ section records the checks that caught problems by design. Counts match the summ
 - **Status:** fixed · **Severity:** data-integrity.
 
 ### E27 — Real runs didn't export traces (no OTLP endpoint)
+- **Phase/step:** STEP-21 (per-turn instrumentation, `b7cda0b`).
 - **Symptom:** real runs produced no Jaeger spans — the trace evidence for per-turn latency ([E15]) was missing.
 - **Detected:** the per-turn latency investigation had no spans to consult.
 - **Debugging:** found `_real_env` didn't set `OTEL_EXPORTER_OTLP_ENDPOINT` and the `obs` profile wasn't started.
@@ -625,14 +628,37 @@ section records the checks that caught problems by design. Counts match the summ
 - **Status:** fixed · **Severity:** dev-experience.
 
 ### E28 — loadgen's "Redis lookup" attribution is unmeasured
+- **Phase/step:** STEP-21 (Phase 2d, load test).
 - **Symptom:** [docs/18](18-MEASUREMENTS-LOG.md) attributes per_task's extra ~1.9 ms overhead to "the per-turn cached tool-set lookup (Redis) + shrink" — an attribution, not a per-component measurement.
-- **Detected:** self-review of the gateway-overhead write-up.
+- **Detected:** external review of the build transcript.
 - **Debugging:** not recorded — loadgen measures **total** gateway overhead; the Redis-vs-shrink-vs-compile split was not instrumented this run.
 - **Root cause:** no per-component span on the per_task path.
 - **Fix:** none yet — the docs/18 phrasing is hedged; a per-component trace would confirm it.
 - **Test/guardrail:** none — **open**.
 - **Lesson:** "Label an inferred attribution as inferred until a span proves it."
 - **Status:** **open** (resolution planned: per-component tracing / Phase 3) · **Severity:** data-integrity.
+
+### E29 — M7 nonce was not unique per run at first
+- **Phase/step:** STEP-17.
+- **Symptom:** the per-run nonce wasn't actually unique per run, so a "cold" re-run could reuse a cached Ollama prefix from a previous run — making a cold measurement secretly warm.
+- **Detected:** external review of the build transcript.
+- **Debugging:** confirmed the nonce didn't vary per run; introduced `run_nonce()` (ms clock + random), recorded in each row so a rerun can't reuse a prior prefix.
+- **Root cause:** a non-unique nonce across runs.
+- **Fix:** `a566c9a`/`576a70a` — `runner.run_nonce()` unique to THIS run; each row records it ([D27] cold validity).
+- **Test/guardrail:** `ollama_log.py` asserts a cold request reused ≤32 prefix tokens; nonce recorded per row.
+- **Lesson:** "A cold measurement needs a fresh key every run, or a prior run warms it." (Distinct from [E5], which was nonce *position*.)
+- **Status:** fixed · **Severity:** data-integrity.
+
+### E30 — M7 baseline didn't share the failover turn's prefix
+- **Phase/step:** STEP-17.
+- **Symptom:** the Groq baseline turn didn't share the failover turn's nonce prefix, so the measured Δtokens mixed nonce tokens into the "failover" cost.
+- **Detected:** external review of the build transcript.
+- **Debugging:** made `failover_prefix(nonce, task_id)` reuse the **same** string for the baseline and the warm run ("fix #2c"), so Δtokens is pure failover, not nonce tokens.
+- **Root cause:** baseline and failover used different prefixes.
+- **Fix:** `a566c9a` — `runner.failover_prefix` reused for baseline + warm.
+- **Test/guardrail:** `ollama_log.py` pairing; each row records Δinput.
+- **Lesson:** "A baseline must differ from the treatment in exactly one variable."
+- **Status:** fixed · **Severity:** data-integrity.
 
 ## F · Provider protocol
 
@@ -795,6 +821,8 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | E26 | temperature not controlled on real runs | method | data-integrity | fixed | `c897ed2` |
 | E27 | real runs didn't export traces | method | dev-experience | fixed | `b7cda0b` |
 | E28 | loadgen "Redis lookup" attribution unmeasured | method | data-integrity | **open** | — (Phase 3) |
+| E29 | M7 nonce not unique per run at first | method | data-integrity | fixed | `a566c9a`/`576a70a` |
+| E30 | M7 baseline didn't share failover prefix | method | data-integrity | fixed | `a566c9a` |
 | F1 | Gemini follow-up died (thought_signature) | protocol | correctness | fixed | `2c53068`→`d5cf2cf`→`176e97d`/`786ac4b` |
 | F2 | Groq llama-3.3-70b unavailable → gpt-oss-20b | protocol | correctness | fixed | `5106256` |
 | F3 | full_catalog infeasible on Groq TPM → M2 on Gemini | protocol | data-integrity | fixed | `5106256`/`126f4c4` |
@@ -803,6 +831,6 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | G3 | untracked draft script.go overwritten | process | dev-experience | fixed | build session |
 | G4 | stale STEP-14 docs + duplicate PROGRESS rows | process | dev-experience | fixed | `20f9c5b` |
 
-*(Gemini implicit caching — a finding — and the push-deny rule — a guardrail — are in their own sections, not counted among the 67 incidents.)*
+*(Gemini implicit caching — a finding — and the push-deny rule — a guardrail — are in their own sections, not counted among the 69 incidents.)*
 
-**Reading of the log.** The largest category is **benchmark methodology (E, 28 entries)** — almost every one is a way a number could have been quietly wrong (a warm cache, a silent truncation, a straw-man baseline, a retyped log, an uncontrolled temperature, an unmeasured attribution), caught before it reached a headline. That is the intended story: the measurement discipline ([D8](06-DECISIONS.md), [D20](06-DECISIONS.md), [D27](06-DECISIONS.md), the dirty-tree and budget guards, `check_numbers.py`) did its job. The correctness (C/F) incidents share one lesson — **never collapse a specific signal** (a 4xx, a 429, a provider's stateful quirk, a cached-token field) into a generic one, or you erase the diagnosis. One incident (**E28**) is still **open**.
+**Reading of the log.** The largest category is **benchmark methodology (E, 30 entries)** — almost every one is a way a number could have been quietly wrong (a warm cache, a silent truncation, a straw-man baseline, a retyped log, an uncontrolled temperature, an unmeasured attribution), caught before it reached a headline. That is the intended story: the measurement discipline ([D8](06-DECISIONS.md), [D20](06-DECISIONS.md), [D27](06-DECISIONS.md), the dirty-tree and budget guards, `check_numbers.py`) did its job. The correctness (C/F) incidents share one lesson — **never collapse a specific signal** (a 4xx, a 429, a provider's stateful quirk, a cached-token field) into a generic one, or you erase the diagnosis. One incident (**E28**) is still **open**.
