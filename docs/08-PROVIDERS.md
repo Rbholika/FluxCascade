@@ -33,6 +33,9 @@ Not used: OpenRouter free models (50 req/day without a purchase as of late 2026,
 | V12 | OpenTelemetry Go SDK + OTLP HTTP exporter setup; Jaeger OTLP ports | https://opentelemetry.io/docs/languages/go/ · https://www.jaegertracing.io/docs/ | STEP-04 |
 | V13 | Jev / TypeSafe Decisions API: auth, request/response, limits, free access | official TypeSafe docs | STEP-19 |
 | V14 | Published list prices for the models used (for list-price-equivalent cost), with date | each provider's pricing page | STEP-16 |
+| V15 | Gemini implicit-caching **minimum prompt size** for the M2 model (so a repeated prefix can actually be cache-warm) | https://ai.google.dev/gemini-api/docs/caching · https://cloud.google.com/vertex-ai/generative-ai/docs/context-cache/context-cache-overview | Part C |
+
+**V15 note (implicit-cache minimum).** Google's docs do **not** publish a minimum for `gemini-3.5-flash-lite` specifically. The closest verifiable anchors: the 2.5 launch post reduced the implicit-cache minimum to **1,024 tokens (2.5 Flash)** / 2,048 (2.5 Pro) (developers.googleblog.com, May 2025), and **Vertex AI states 2.5 Flash-Lite requires a minimum of 2,048 tokens** for caching; a developer-forum report says Flash-Lite returns `cached_content_token_count = 0` until ~3,000 tokens (anecdotal, unconfirmed). Our own evidence: the ~31k-token probe cached (incident [C8]/docs/18). So the ttft-trace prefix size is a **scenario knob** (`prefix_tokens`, default **2,048** = the documented Flash-Lite minimum); if a real run shows `cached_input_tokens = 0` on warm rows, raise it (≈3,000) and re-run. We never code a minimum as fact for a model the docs don't list.
 
 ## 8.4 Environment wiring and Ollama differences (STEP-14)
 

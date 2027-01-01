@@ -37,10 +37,16 @@ def provider_max_tokens(provider: str) -> int:
 # Offloading replaces a tool result over FLUX_OFFLOAD_THRESHOLD bytes with a ref +
 # a short projection; config.go defaults (defaultOffloadThreshold/PreviewChars).
 DEFAULT_OFFLOAD_THRESHOLD = 4096
-# ttft-trace (Part C): tiny synthetic prompts so TTFT, not size, is the signal, and
-# a short completion so the per-request token cost is small and bounded.
-TRACE_PROMPT_TOKENS = 64   # generous over-estimate of the synthetic system+user prompt
-TRACE_MAX_TOKENS = 16      # short completion cap for the trace requests
+# ttft-trace (Part C): the prompt is a synthetic prefix SIZED to clear the provider's
+# implicit-cache minimum (so a repeated "warm" prefix can actually be cache-warm),
+# plus a tiny user turn; the completion is short so TTFT, not output length, is the
+# signal. TRACE_PROMPT_TOKENS is the DEFAULT prefix size (the scenario's prefix_tokens
+# knob overrides it): 2048 = the documented implicit-cache minimum for the 2.5
+# Flash-Lite line, the closest verifiable anchor for gemini-3.5-flash-lite (docs/08
+# VERIFY V15). TRACE_USER_TOKENS covers the fixed "reply OK" user turn.
+TRACE_PROMPT_TOKENS = 2048  # default synthetic prefix size (prefix_tokens knob)
+TRACE_USER_TOKENS = 16      # the small fixed user turn
+TRACE_MAX_TOKENS = 16       # short completion cap for the trace requests
 OFFLOAD_PREVIEW_CHARS = 200
 OFFLOAD_REF_OVERHEAD_CHARS = 120  # ref id + projection wrapper the gateway inserts
 
@@ -295,7 +301,10 @@ def _plan_ttft_trace(scn: Scenario, lim: dict, rpm, tpm) -> dict:
     exceed the default request cap, so the run needs FLUX_BENCH_MAX_REAL_REQUESTS
     raised — which is the point of the guard)."""
     n = scn.requests
-    per_req = TRACE_PROMPT_TOKENS + TRACE_MAX_TOKENS
+    # Real per-request size: the sized synthetic prefix (prefix_tokens) + the fixed
+    # user turn + the short completion. The prefix dominates now that it must clear
+    # the implicit-cache minimum.
+    per_req = scn.prefix_tokens + TRACE_USER_TOKENS + TRACE_MAX_TOKENS
     total_tokens = n * per_req
     eff_rpm = rpm
     if tpm and per_req:

@@ -271,7 +271,11 @@ def test_ttft_trace_plan_counts_requests_against_rpd(monkeypatch):
     assert plan["requests"] == scn.requests == 200
     assert plan["provider"] == "gemini" and plan["serving"] == "gemini"
     assert plan["rpd"] == 500 and abs(plan["pct_rpd"] - 40.0) < 1e-6
-    assert plan["tokens"] == 200 * (budget.TRACE_PROMPT_TOKENS + budget.TRACE_MAX_TOKENS)
+    # Prompt is now a sized prefix (prefix_tokens) above the implicit-cache minimum,
+    # plus the fixed user turn and the short completion.
+    assert scn.prefix_tokens == budget.TRACE_PROMPT_TOKENS == 2048
+    per_req = scn.prefix_tokens + budget.TRACE_USER_TOKENS + budget.TRACE_MAX_TOKENS
+    assert plan["tokens"] == 200 * per_req
     # 200 requests trips the default request cap (60) and passes when it is raised.
     monkeypatch.setenv("FLUX_BENCH_MAX_REAL_REQUESTS", "60")
     with pytest.raises(budget.BudgetError):

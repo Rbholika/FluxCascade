@@ -122,6 +122,10 @@ def main():
     ratio = float(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_GAP_RATIO
     cold, warm, errors, cc, wc = load(path)
     print(f"TTFT trace distribution — {path}  (gap_ratio={ratio})")
+    print("TTFT = client-observed THROUGH the gateway (includes ~1-3 ms gateway overhead), "
+          "not the provider's own first-token time.")
+    print("warm cached-hit share should be > 0 if implicit caching is working; "
+          "0 means the prefix did not clear the cache minimum.")
     print(f"usable: cold={len(cold)} warm={len(warm)}  errors/skipped={errors}\n")
     report("COLD (unique prefix)", cold, cc, ratio)
     report("WARM (repeated prefix)", warm, wc, ratio)

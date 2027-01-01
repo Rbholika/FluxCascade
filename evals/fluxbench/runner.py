@@ -409,6 +409,20 @@ def _stream_ttft(client: httpx.Client, url: str, headers: dict, body: dict,
     return ttft_ms, 200, usage, ""
 
 
+_FILLER_WORDS = ("alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf",
+                 "hotel", "india", "juliet", "kilo", "lima", "mike", "november",
+                 "oscar", "papa", "quebec", "romeo", "sierra", "tango")
+
+
+def _synthetic_filler(n_tokens: int) -> str:
+    """~n_tokens of synthetic, deterministic filler (one short common word ~= one
+    token) used to pad a prompt above the provider's implicit-cache minimum so a
+    repeated 'warm' prefix can actually be cache-warm. Synthetic data only (T6)."""
+    if n_tokens <= 0:
+        return ""
+    return " ".join(_FILLER_WORDS[i % len(_FILLER_WORDS)] for i in range(n_tokens))
+
+
 def run_ttft_trace(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioResult:
     """Part C (D28.1): collect a REAL TTFT distribution (not a hedge A/B). Fire
     `scn.requests` small synthetic prompts at the provider, streaming, hedging OFF,
@@ -423,8 +437,14 @@ def run_ttft_trace(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
     pacer = Pacer(_primary_rpm(scn), _primary_tpm(scn))
     rng = random.Random(scn.seed)           # reproducible cold/warm sequence
     nonce = run_nonce()                      # unique per run (no cross-run cache, D27)
-    warm_system = f"[ttft-trace warm {nonce}] {SYSTEM_PROMPT}"
-    est = budget.TRACE_PROMPT_TOKENS + budget.TRACE_MAX_TOKENS
+    # A synthetic prefix sized above the provider's implicit-cache minimum, so a
+    # repeated WARM prefix can actually be cache-warm (a 64-token prompt never
+    # caches, so the cold/warm split would measure nothing). Cold and warm use the
+    # SAME size; only cache state differs: cold puts a unique token at the very START
+    # (breaking the cache prefix match), warm repeats one identical prefix verbatim.
+    filler = _synthetic_filler(scn.prefix_tokens)
+    warm_system = f"warm {nonce} {filler}"
+    est = scn.prefix_tokens + budget.TRACE_USER_TOKENS + budget.TRACE_MAX_TOKENS
     url = f"{BASE_URL}/v1/chat/completions"
     headers = {"Authorization": f"Bearer {ROLE_KEYS['sre']}", "Content-Type": "application/json"}
     rows: list[dict] = []
@@ -432,7 +452,7 @@ def run_ttft_trace(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
             httpx.Client() as hc:
         for i in range(scn.requests):
             cold = rng.random() < scn.cold_frac
-            system = f"[ttft-trace cold {nonce} {i}] {SYSTEM_PROMPT}" if cold else warm_system
+            system = f"cold {nonce} {i} {filler}" if cold else warm_system
             body = {
                 "model": "flux", "stream": True, "stream_options": {"include_usage": True},
                 "messages": [{"role": "system", "content": system},
@@ -449,6 +469,9 @@ def run_ttft_trace(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
                 "ts": ts, "git_sha": sha, "scenario": scn.name, "config_hash": cfg_hash,
                 "seed": scn.seed, "upstream": scn.provider, "synthetic": True,
                 "req_index": i, "cache": "cold" if cold else "warm",
+                "prefix_tokens": scn.prefix_tokens,
+                # TTFT is client-observed THROUGH the gateway (includes ~1-3 ms gateway
+                # overhead), not the provider's own first-token time.
                 "ttft_ms": round(ttft_ms, 2) if ttft_ms is not None else None,
                 "status": "ok" if ok else "error", "http_status": status,
                 "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),

@@ -43,10 +43,13 @@ class Scenario:
     provider: str = ""
     model: str = ""
     backup: str = ""          # real failover target provider (e.g. ollama), from limits.yaml
-    # ttft_trace extras (Part C): a fixed count of small synthetic prompts, a
-    # fraction sent with a unique (cold) prefix, the rest with a shared (warm) one.
+    # ttft_trace extras (Part C): a fixed count of synthetic prompts, a fraction
+    # with a unique (cold) prefix, the rest with one shared (warm) prefix. The prefix
+    # is sized to clear the provider's implicit-cache minimum so "warm" can actually
+    # be cache-warm (knob; see docs/08 VERIFY V15).
     requests: int = 200
     cold_frac: float = 0.5
+    prefix_tokens: int = 2048
     raw: dict = field(default_factory=dict)
 
 
@@ -84,6 +87,7 @@ def load(name: str, path: Path | str = CONFIG_PATH) -> Scenario:
         provider=scn.get("provider", ""), model=scn.get("model", ""),
         backup=scn.get("backup", ""),
         requests=int(scn.get("requests", 200)), cold_frac=float(scn.get("cold_frac", 0.5)),
+        prefix_tokens=int(scn.get("prefix_tokens", 2048)),
         raw=scn,
     )
 
@@ -103,4 +107,4 @@ def resolved_config(scn: Scenario) -> dict:
             "conditions": [vars(c) for c in scn.conditions],
             "strategy": scn.strategy, "providers": scn.providers, "chaos": scn.chaos,
             "backup_cache": scn.backup_cache, "provider": scn.provider, "model": scn.model,
-            "requests": scn.requests, "cold_frac": scn.cold_frac}
+            "requests": scn.requests, "cold_frac": scn.cold_frac, "prefix_tokens": scn.prefix_tokens}

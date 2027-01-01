@@ -112,15 +112,17 @@ scenarios:
     strategy: per_turn             # one small turn, measured cold then warm
     metrics: [M7]
 
-  # Part C (D28.1): collect a real TTFT distribution (NOT a hedge A/B). Fires small
+  # Part C (D28.1): collect a real TTFT distribution (NOT a hedge A/B). Fires
   # synthetic prompts at Gemini, streaming, hedging OFF, 50% unique (cold) / 50%
   # repeated (warm) prefixes, paced to the M2 model's free-tier limits (rpm 15 /
-  # rpd 500 from limits.yaml). Records per request: TTFT (first content event),
-  # status, usage incl. cached_input_tokens, cold/warm label, timestamp. The rows
-  # feed chaos trace_replay and the ttft-dist analysis helper, so we learn whether a
-  # real provider's TTFT is bimodal before pre-registering any Run 4. ~200 requests
-  # exceeds the default request cap, so it runs only with FLUX_BENCH_MAX_REAL_REQUESTS
-  # raised and --go (the human gate).
+  # rpd 500 from limits.yaml). The prefix is sized above the implicit-cache minimum
+  # (prefix_tokens, default 2048; docs/08 V15) so a repeated warm prefix can actually
+  # be cache-warm. Records per request: TTFT (first content event, client-observed
+  # through the gateway), status, usage incl. cached_input_tokens, cold/warm label,
+  # timestamp. The rows feed chaos trace_replay and the ttft-dist analysis helper, so
+  # we learn whether a real provider's TTFT is bimodal before pre-registering any
+  # Run 4. 200 requests exceeds the default request cap, so it runs only with
+  # FLUX_BENCH_MAX_REAL_REQUESTS raised and --go (the human gate).
   ttft-trace:
     kind: ttft_trace
     upstream: real
@@ -130,6 +132,7 @@ scenarios:
     tasks: ttft-none               # this scenario generates its own prompts; load no task files
     requests: 200
     cold_frac: 0.5
+    prefix_tokens: 2048            # >= implicit-cache minimum (docs/08 V15); raise to ~3000 if warm cached=0
 
   all-mock:
     kind: meta
