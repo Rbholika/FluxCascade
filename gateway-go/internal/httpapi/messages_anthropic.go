@@ -74,6 +74,13 @@ func (s *Server) serveMessagesWithLoop(r *http.Request, w http.ResponseWriter, p
 				s.writeAnthropicError(w, st, anthErrorType(st), msg)
 				return
 			}
+			// All attempts were 429: return 429 rate_limit_error (+ Retry-After),
+			// not a blanket 503 overloaded (STEP-17). Matches the OpenAI path.
+			if d, ok := rateLimitedRetryAfter(err); ok {
+				setRetryAfter(w, d)
+				s.writeAnthropicError(w, http.StatusTooManyRequests, "rate_limit_error", "all providers rate limited")
+				return
+			}
 			s.writeAnthropicError(w, http.StatusServiceUnavailable, "overloaded_error", "all providers failed: "+res.First.Attempts)
 			return
 		}
@@ -114,6 +121,8 @@ func anthErrorType(status int) string {
 	switch status {
 	case http.StatusBadRequest:
 		return "invalid_request_error"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error"
 	case http.StatusServiceUnavailable:
 		return "overloaded_error"
 	default:

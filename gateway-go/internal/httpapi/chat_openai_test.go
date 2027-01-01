@@ -136,6 +136,30 @@ func TestChatUpstream4xxReachesClientAsThat4xx(t *testing.T) {
 	}
 }
 
+func TestChatAll429ReturnsRateLimitNot503(t *testing.T) {
+	// The single provider is rate-limited and there is no backup (the select
+	// scenario). The client must see a 429 + Retry-After so it can pace and retry,
+	// NOT a 503 all_providers_failed (STEP-17). This is the row the third run hit.
+	p := &fakeProvider{name: "gemini", streamErr: provider.NewRateLimited(7 * time.Second)}
+	s := chatServer(t, p)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, chatRequest(false))
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429 (body: %s)", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Retry-After"); got != "7" {
+		t.Errorf("Retry-After = %q, want 7", got)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "all_providers_failed") {
+		t.Errorf("a 429 was masked as all_providers_failed:\n%s", body)
+	}
+	if !strings.Contains(body, "rate_limited") {
+		t.Errorf("expected flux_code rate_limited:\n%s", body)
+	}
+}
+
 func TestChatNonStreamJSON(t *testing.T) {
 	p := &fakeProvider{name: "fake", events: []canonical.Event{
 		{Type: canonical.EventTextDelta, Text: "hel"},

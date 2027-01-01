@@ -100,6 +100,13 @@ func (r *Router) Route(ctx context.Context, req *canonical.Request) (provider.Ev
 		return nil, Result{}, errors.New("router: no providers configured")
 	}
 	var attempts []string
+	// Track whether EVERY attempt we actually made failed with a 429, and the
+	// longest Retry-After seen. If so, the aggregate failure is a rate limit, not a
+	// generic outage — the gateway returns 429 (+ Retry-After) rather than a 503
+	// all_providers_failed, so a client can pace and retry (STEP-17). A breaker_open
+	// candidate is not an attempt, so it neither sets nor clears this.
+	attempted, rateLimited := 0, 0
+	var maxRetryAfter time.Duration
 
 	for _, cand := range r.candidates {
 		if !cand.Breaker.Allow() {
@@ -116,6 +123,7 @@ func (r *Router) Route(ctx context.Context, req *canonical.Request) (provider.Ev
 		_, span := telemetry.Tracer().Start(ctx, "router.attempt")
 		span.SetAttributes(attribute.String("flux.provider", cand.name))
 		start := time.Now()
+		attempted++
 
 		// The provider transpiles req to its own wire format, so a failover from
 		// an OpenAI-format upstream to an Anthropic-format one just works.
@@ -136,7 +144,14 @@ func (r *Router) Route(ctx context.Context, req *canonical.Request) (provider.Ev
 			outcome := outcomeFor(err)
 			span.SetAttributes(attribute.String("flux.outcome", outcome))
 			span.End()
-			cand.Breaker.Failure(retryAfterOf(err))
+			ra := retryAfterOf(err)
+			cand.Breaker.Failure(ra)
+			if errors.Is(err, provider.ErrRateLimited) {
+				rateLimited++
+				if ra > maxRetryAfter {
+					maxRetryAfter = ra
+				}
+			}
 			attempts = append(attempts, cand.name+":"+outcome)
 			continue
 		}
@@ -160,7 +175,14 @@ func (r *Router) Route(ctx context.Context, req *canonical.Request) (provider.Ev
 			outcome := outcomeFor(ferr)
 			span.SetAttributes(attribute.String("flux.outcome", outcome))
 			span.End()
-			cand.Breaker.Failure(retryAfterOf(ferr))
+			ra := retryAfterOf(ferr)
+			cand.Breaker.Failure(ra)
+			if errors.Is(ferr, provider.ErrRateLimited) {
+				rateLimited++
+				if ra > maxRetryAfter {
+					maxRetryAfter = ra
+				}
+			}
 			attempts = append(attempts, cand.name+":"+outcome)
 			continue
 		}
@@ -181,6 +203,12 @@ func (r *Router) Route(ctx context.Context, req *canonical.Request) (provider.Ev
 		return ps, Result{Provider: cand.name, Failover: len(attempts) - 1, Attempts: join(attempts)}, nil
 	}
 
+	// Every attempt we made was a 429: surface it as a rate limit (with the longest
+	// Retry-After seen), so the gateway returns 429 instead of 503 and the client
+	// can pace + retry. Requires at least one real attempt (not only breaker_open).
+	if attempted > 0 && rateLimited == attempted {
+		return nil, Result{Failover: len(attempts), Attempts: join(attempts)}, provider.NewRateLimited(maxRetryAfter)
+	}
 	return nil, Result{Failover: len(attempts), Attempts: join(attempts)}, ErrAllProvidersFailed
 }
 

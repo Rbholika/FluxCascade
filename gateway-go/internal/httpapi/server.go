@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/compiler"
@@ -165,7 +166,35 @@ func (s *Server) writeRouteError(w http.ResponseWriter, err error, attempts stri
 		s.writeError(w, st, "upstream_rejected", msg)
 		return
 	}
+	// Every attempt was a 429 (e.g. a single-provider scenario with no backup):
+	// return 429, not 503, so the client flags it as rate-limited and can pace +
+	// retry. Pass through the Retry-After hint when the upstream gave one (STEP-17).
+	if d, ok := rateLimitedRetryAfter(err); ok {
+		setRetryAfter(w, d)
+		s.writeError(w, http.StatusTooManyRequests, "rate_limited", "all providers rate limited: "+attempts)
+		return
+	}
 	s.writeError(w, http.StatusServiceUnavailable, "all_providers_failed", "all providers failed: "+attempts)
+}
+
+// rateLimitedRetryAfter returns (retry-after, true) when err is an all-429 route
+// failure, else (0, false). The duration is 0 when no upstream Retry-After was seen.
+func rateLimitedRetryAfter(err error) (time.Duration, bool) {
+	if !errors.Is(err, provider.ErrRateLimited) {
+		return 0, false
+	}
+	var rl *provider.RateLimitError
+	if errors.As(err, &rl) {
+		return rl.RetryAfter, true
+	}
+	return 0, true
+}
+
+// setRetryAfter writes a Retry-After header (seconds, rounded up) when d > 0.
+func setRetryAfter(w http.ResponseWriter, d time.Duration) {
+	if d > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int((d+time.Second-1)/time.Second)))
+	}
 }
 
 // rejectedStatus returns the upstream 4xx carried by a RejectedError, or 0.

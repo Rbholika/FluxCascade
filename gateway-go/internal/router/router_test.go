@@ -169,6 +169,48 @@ func TestAllProvidersFail(t *testing.T) {
 	}
 }
 
+// TestAllAttempts429SurfacesRateLimit proves the STEP-17 fix: when every attempt
+// failed with a 429, the aggregate error is a rate limit (carrying the longest
+// Retry-After), not a generic ErrAllProvidersFailed — so the gateway can return a
+// 429 + Retry-After instead of a 503, and a client can pace and retry.
+func TestAllAttempts429SurfacesRateLimit(t *testing.T) {
+	a := &okProvider{name: "a", err: provider.NewRateLimited(2 * time.Second)}
+	b := &okProvider{name: "b", err: provider.NewRateLimited(5 * time.Second)}
+	r := NewWithOptions(Options{BreakerFailures: 5}, a, b)
+
+	_, res, err := r.Route(context.Background(), &canonical.Request{})
+	if !errors.Is(err, provider.ErrRateLimited) {
+		t.Fatalf("want ErrRateLimited, got %v", err)
+	}
+	if errors.Is(err, ErrAllProvidersFailed) {
+		t.Fatal("an all-429 failure must not be ErrAllProvidersFailed")
+	}
+	var rl *provider.RateLimitError
+	if !errors.As(err, &rl) || rl.RetryAfter != 5*time.Second {
+		t.Fatalf("want the longest Retry-After (5s), got %v", err)
+	}
+	if res.Attempts != "a:429,b:429" {
+		t.Fatalf("attempts = %q", res.Attempts)
+	}
+}
+
+// TestMixed429AndUpstreamStaysAllProvidersFailed: a 429 plus a 5xx is NOT a pure
+// rate limit, so it stays a 503 all_providers_failed (the client shouldn't treat a
+// genuine outage as a paceable rate limit).
+func TestMixed429AndUpstreamStaysAllProvidersFailed(t *testing.T) {
+	a := &okProvider{name: "a", err: provider.NewRateLimited(time.Second)}
+	b := &okProvider{name: "b", err: provider.ErrUpstream}
+	r := NewWithOptions(Options{BreakerFailures: 5}, a, b)
+
+	_, _, err := r.Route(context.Background(), &canonical.Request{})
+	if !errors.Is(err, ErrAllProvidersFailed) {
+		t.Fatalf("want ErrAllProvidersFailed for a mixed 429+5xx failure, got %v", err)
+	}
+	if errors.Is(err, provider.ErrRateLimited) {
+		t.Fatal("a mixed failure must not surface as a rate limit")
+	}
+}
+
 func TestOpenBreakerIsSkipped(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(0, 0)}
 	primary := &okProvider{name: "primary", err: provider.ErrUpstream}
