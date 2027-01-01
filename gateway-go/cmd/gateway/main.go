@@ -187,12 +187,15 @@ func buildRouter(cfg *config.Config, oracle router.WarmOracle) (*router.Router, 
 		BreakerCooldown: cfg.BreakerCooldown,
 		// D28 hedging: off unless FLUX_HEDGE_ENABLED. Mock-only in v1 (quota).
 		Hedge: router.HedgeOptions{
-			Enabled:     cfg.HedgeEnabled,
-			Budget:      cfg.HedgeBudget,
-			MinSamples:  cfg.HedgeMinSamples,
-			StaticDelay: cfg.HedgeStaticDelay,
-			SkipWarm:    cfg.HedgeSkipWarm,
-			Oracle:      oracle,
+			Enabled:       cfg.HedgeEnabled,
+			Budget:        cfg.HedgeBudget,
+			MinSamples:    cfg.HedgeMinSamples,
+			StaticDelay:   cfg.HedgeStaticDelay,
+			SkipWarm:      cfg.HedgeSkipWarm,
+			Oracle:        oracle,
+			DelayRule:     cfg.HedgeDelayRule,
+			GapRatio:      cfg.HedgeGapRatio,
+			GapMinSamples: cfg.HedgeGapMinSamp,
 		},
 	}, ps...), nil
 }

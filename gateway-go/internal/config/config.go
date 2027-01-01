@@ -97,6 +97,9 @@ type Config struct {
 	HedgeStaticDelay time.Duration // FLUX_HEDGE_STATIC_DELAY_MS: operator fallback before min samples; 0 => off until samples
 	HedgeWarmTTL     time.Duration // FLUX_HEDGE_WARM_TTL_MS: how long a served prefix counts as warm (stand-in for per-provider cache TTL)
 	HedgeSkipWarm    bool          // FLUX_HEDGE_SKIP_WARM: warm prefix suppresses hedging entirely (the skip-when-warm sweep arm)
+	HedgeDelayRule   string        // FLUX_HEDGE_DELAY_RULE: "percentile" (default) | "gap" (D28.1 gap-aware delay)
+	HedgeGapRatio    float64       // FLUX_HEDGE_GAP_RATIO: bimodal mode-boundary ratio; <=1 => default (3.0)
+	HedgeGapMinSamp  int           // FLUX_HEDGE_GAP_MIN_SAMPLES: samples before the gap rule engages; <1 => default (50)
 }
 
 // validStrategies / validModes gate the two config enums so a typo fails fast at
@@ -175,10 +178,11 @@ func Load() (*Config, error) {
 		BreakerFailures:     defaultBreakerFailures,
 		BreakerCooldown:     defaultBreakerCooldown,
 
-		HedgeEnabled:  parseBool(os.Getenv("FLUX_HEDGE_ENABLED")),
-		HedgeBudget:   defaultHedgeBudget,
-		HedgeWarmTTL:  defaultHedgeWarmTTL,
-		HedgeSkipWarm: parseBool(os.Getenv("FLUX_HEDGE_SKIP_WARM")),
+		HedgeEnabled:   parseBool(os.Getenv("FLUX_HEDGE_ENABLED")),
+		HedgeBudget:    defaultHedgeBudget,
+		HedgeWarmTTL:   defaultHedgeWarmTTL,
+		HedgeSkipWarm:  parseBool(os.Getenv("FLUX_HEDGE_SKIP_WARM")),
+		HedgeDelayRule: os.Getenv("FLUX_HEDGE_DELAY_RULE"),
 	}
 
 	// Millisecond-valued durations (FLUX_*_MS): parse an int, treat as ms.
@@ -219,6 +223,23 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("FLUX_HEDGE_MIN_SAMPLES: want a non-negative integer, got %q", v)
 		}
 		c.HedgeMinSamples = n
+	}
+	if c.HedgeDelayRule != "" && c.HedgeDelayRule != "percentile" && c.HedgeDelayRule != "gap" {
+		return nil, fmt.Errorf("FLUX_HEDGE_DELAY_RULE: want \"percentile\" or \"gap\", got %q", c.HedgeDelayRule)
+	}
+	if v := os.Getenv("FLUX_HEDGE_GAP_RATIO"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f <= 0 {
+			return nil, fmt.Errorf("FLUX_HEDGE_GAP_RATIO: want a positive float, got %q", v)
+		}
+		c.HedgeGapRatio = f
+	}
+	if v := os.Getenv("FLUX_HEDGE_GAP_MIN_SAMPLES"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("FLUX_HEDGE_GAP_MIN_SAMPLES: want a non-negative integer, got %q", v)
+		}
+		c.HedgeGapMinSamp = n
 	}
 
 	chaos, err := parseChaos(os.Getenv("FLUX_CHAOS"))

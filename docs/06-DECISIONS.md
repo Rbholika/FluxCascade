@@ -122,6 +122,20 @@ Incidents that tested these decisions are logged in [`INCIDENTS.md`](INCIDENTS.m
 
 **Interview defense.** "Hedging attacks the tail that failover can't — a provider that's slow but not failing. The trap is that a naive hedge can't ride my own prompt cache (D2) and burns a $0 budget, so I make the delay cache-aware (longer when the primary prefix is warm, because a hedge lands cold), gate it behind a min-samples estimator with no guessed default, cap it (≤5 % extra requests), count hedges against the backup's quota, keep it breaker/429-aware, and race strictly before the first byte so it never duplicates output (D11) — off by default it's byte-identical to today, and the win and waste are measured against pre-registered thresholds, not asserted."
 
+### D28.1 · Gap-aware hedge delay (bimodal TTFT)
+**Proposed** (Phase 3, exploratory — off by default). Extends [D28](#d28--cache-aware-hedged-requests-with-cancellation); changes nothing unless `FLUX_HEDGE_DELAY_RULE=gap`.
+
+**Context.** D28 sets the hedge delay at a **percentile** (cold p95 / warm p99). That is right for a unimodal tail, but a provider whose TTFT is **bimodal** — a tight fast mode and a distinct slow mode — defeats it: once the slow mode is a large enough fraction, the p95/p99 lands *inside the slow mode*, so the delay is as slow as the thing it is trying to beat and the hedge rarely fires (observed in the D28 sweep at a 10 % tail). The percentile has no notion of "the fast mode ended here".
+
+**Decision.** When `FLUX_HEDGE_DELAY_RULE=gap` and the key has ≥ `FLUX_HEDGE_GAP_MIN_SAMPLES` samples, detect bimodality and, if found, set the delay at the **upper edge of the fast mode**; otherwise fall back to the D28 percentile. The budget ([D28](#d28--cache-aware-hedged-requests-with-cancellation) `hedge_budget`) rations the resulting hedges, so a fast-edge delay never means "hedge everything" — it means "hedge the slow mode, up to the budget".
+
+- **Detection rule (precise).** Sort the key's samples. Consider only **adjacent pairs in the upper half** (both samples ≥ the median — a mode boundary is never below the median, and this ignores fast-mode jitter). TTFT is multiplicative, so measure each gap as the **ratio** `s[i+1]/s[i]`. If the **largest** such ratio is ≥ `FLUX_HEDGE_GAP_RATIO`, the distribution is bimodal and the fast mode ends at `s[i]`; set `hedge_delay = s[i]`. If no pair clears the ratio, there is no clear second mode → unimodal → keep the percentile. This is the standard 1-D **maximum-gap / natural-breaks** split (Jenks-style), in log space. *Heuristic, not a fitted mixture model — cited as such; a 2-component GMM or a dip test would be the rigorous upgrade and is out of scope.*
+- **Knobs (all `FLUX_*`, defaults in code).** `FLUX_HEDGE_DELAY_RULE` = `percentile` (default) | `gap`; `FLUX_HEDGE_GAP_RATIO` (default **3.0** — a 3× jump between adjacent upper-half samples is a clear boundary for a multiplicative quantity); `FLUX_HEDGE_GAP_MIN_SAMPLES` (default **50**). No guessed millisecond constants — the edge is a measured sample (CLAUDE.md rule 1).
+
+**Consequences.** On a bimodal provider the delay tracks the fast mode instead of drifting into the slow one, so the hedge actually fires on the slow mode; the budget still bounds the extra-request rate. On a unimodal provider it is exactly D28. Interacts with the E34 censoring: hedged slow-mode losers are recorded as censored lower bounds at ~the fast edge, which can erode the measured second mode over time (then the rule falls back to the percentile, which by then is also in the fast mode) — acceptable, and the budget caps the rate either way.
+
+**Status.** Proposed and implemented behind the flag, with unit tests (unimodal → percentile; bimodal → fast edge; slow-fraction > budget → hedge rate ≈ budget, never above). **No accept/reject** — that waits on a pre-registered run on an unseen seed, per the exploratory-sweep protocol. Not wired into any default or real-provider path.
+
 ---
 ## Measurements log
 Moved to `18-MEASUREMENTS-LOG.md`.

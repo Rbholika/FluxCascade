@@ -109,6 +109,9 @@ func TestLoadHedgeDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("FLUX_HEDGE_STATIC_DELAY_MS", "25")
 	t.Setenv("FLUX_HEDGE_WARM_TTL_MS", "60000")
 	t.Setenv("FLUX_HEDGE_SKIP_WARM", "true")
+	t.Setenv("FLUX_HEDGE_DELAY_RULE", "gap")
+	t.Setenv("FLUX_HEDGE_GAP_RATIO", "2.5")
+	t.Setenv("FLUX_HEDGE_GAP_MIN_SAMPLES", "40")
 	c, err = Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -116,6 +119,17 @@ func TestLoadHedgeDefaultsAndOverrides(t *testing.T) {
 	if !c.HedgeEnabled || c.HedgeBudget != 0.1 || c.HedgeMinSamples != 50 ||
 		c.HedgeStaticDelay != 25*time.Millisecond || c.HedgeWarmTTL != time.Minute || !c.HedgeSkipWarm {
 		t.Errorf("hedge overrides not applied: %+v", c)
+	}
+	if c.HedgeDelayRule != "gap" || c.HedgeGapRatio != 2.5 || c.HedgeGapMinSamp != 40 {
+		t.Errorf("gap-rule overrides not applied: rule=%q ratio=%v min=%d", c.HedgeDelayRule, c.HedgeGapRatio, c.HedgeGapMinSamp)
+	}
+}
+
+func TestLoadRejectsBadDelayRule(t *testing.T) {
+	t.Setenv("FLUX_API_KEYS", "devkey:1")
+	t.Setenv("FLUX_HEDGE_DELAY_RULE", "bogus")
+	if _, err := Load(); err == nil {
+		t.Errorf("FLUX_HEDGE_DELAY_RULE=bogus: expected error")
 	}
 }
 

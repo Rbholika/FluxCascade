@@ -374,6 +374,44 @@ func TestHedgerDelayWarmColdSplit(t *testing.T) {
 	}
 }
 
+// D28.1: a UNIMODAL distribution yields no qualifying gap, so the gap rule falls
+// back to the percentile (cold p95) — unchanged from the default rule.
+func TestHedgerGapRuleUnimodalFallsBackToPercentile(t *testing.T) {
+	h := newHedger(HedgeOptions{Enabled: true, Budget: 0.5, MinSamples: 10, DelayRule: "gap", GapRatio: 3.0, GapMinSamples: 10})
+	for i := 1; i <= 100; i++ { // 1..100ms, smooth — no 3× adjacent jump in the upper half
+		h.record(hedgeKey("p", false), time.Duration(i)*time.Millisecond)
+	}
+	got, ok := h.delay(hedgeKey("p", false), false)
+	if !ok || got != 95*time.Millisecond {
+		t.Errorf("unimodal gap delay = %v (ok=%v), want 95ms (percentile fallback)", got, ok)
+	}
+}
+
+// D28.1: a clearly BIMODAL distribution (a fast mode ~10ms, a slow mode ~500ms,
+// a >3× gap between them) sets the delay at the upper edge of the FAST mode, not
+// the p95 (which at a ~15% slow fraction would sit in the slow mode).
+func TestHedgerGapRuleBimodalPicksFastEdge(t *testing.T) {
+	h := newHedger(HedgeOptions{Enabled: true, Budget: 0.5, MinSamples: 10, DelayRule: "gap", GapRatio: 3.0, GapMinSamples: 10})
+	for i := 0; i < 85; i++ { // fast mode: 8..12ms
+		h.record(hedgeKey("p", false), time.Duration(8+i%5)*time.Millisecond)
+	}
+	for i := 0; i < 15; i++ { // slow mode: 500..514ms (>3× the fast edge)
+		h.record(hedgeKey("p", false), time.Duration(500+i)*time.Millisecond)
+	}
+	got, ok := h.delay(hedgeKey("p", false), false)
+	if !ok {
+		t.Fatalf("gap delay not ok")
+	}
+	// Upper edge of the fast mode is ~12ms; must be well below the slow mode and
+	// well below the p95 (which sits at ~500ms with 15% slow).
+	if got < 8*time.Millisecond || got > 20*time.Millisecond {
+		t.Errorf("bimodal gap delay = %v, want the fast-mode edge (~12ms)", got)
+	}
+	if p95 := h.est[hedgeKey("p", false)].percentile(95); got >= p95 {
+		t.Errorf("gap delay %v should be below p95 %v (the point of the gap rule)", got, p95)
+	}
+}
+
 func TestHedgerStaticFallback(t *testing.T) {
 	h := newHedger(HedgeOptions{Enabled: true, Budget: 0.5, MinSamples: 5, StaticDelay: 42 * time.Millisecond})
 	d, ok := h.delay(hedgeKey("p", false), false)
@@ -540,6 +578,44 @@ func TestHedgeNoFeedbackCollapseAtFatTail(t *testing.T) {
 	}
 	if atomic.LoadInt64(&r.hedge.firedTotal) == 0 {
 		t.Errorf("no hedge ever fired; test did not exercise the censoring path")
+	}
+}
+
+// D28.1: with the gap rule the delay sits at the fast-mode edge, so EVERY
+// slow-mode request wants to hedge. When the slow fraction exceeds the budget,
+// the budget must ration hedges to ≈ the budget rate and never above.
+func TestHedgeGapRuleRespectsBudget(t *testing.T) {
+	primary := &tailEveryProvider{name: "primary", base: 1 * time.Millisecond, tail: 40 * time.Millisecond, everyN: 2, evs: []canonical.Event{text("p")}} // 50% slow ≫ budget
+	backup := &delayProvider{name: "backup", evs: []canonical.Event{text("b")}}
+	r := NewWithOptions(Options{Hedge: hedgeOpts(HedgeOptions{
+		DelayRule:     "gap",
+		GapRatio:      3.0,
+		GapMinSamples: 20,
+		MinSamples:    20,
+		Budget:        0.1, // window 20 ⇒ limit 2 ⇒ ≈10% sustained
+		BudgetWindow:  20,
+		Oracle:        fakeOracle{warm: false},
+	})}, primary, backup)
+
+	ctx := WithHedgePlan(context.Background(), HedgePlan{PrefixHash: "cold"})
+	const routes = 200
+	for i := 0; i < routes; i++ {
+		es, _, err := r.Route(ctx, &canonical.Request{})
+		if err != nil {
+			t.Fatalf("route %d: %v", i, err)
+		}
+		drain(t, es)
+		es.Close()
+	}
+	waitLiveZero(t, r)
+
+	fired := atomic.LoadInt64(&r.hedge.firedTotal)
+	rate := float64(fired) / float64(routes)
+	if rate > 0.10+0.03 { // never above budget (small slack for the rolling window)
+		t.Errorf("hedge rate %.3f exceeds budget 0.10 — budget did not ration the gap rule", rate)
+	}
+	if fired < 8 { // but clearly engaged (not wedged / not unimodal-fallback-to-huge-delay)
+		t.Errorf("gap rule fired only %d times in %d routes; expected ≈ budget rate", fired, routes)
 	}
 }
 

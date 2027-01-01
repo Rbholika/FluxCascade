@@ -47,7 +47,23 @@ type HedgeOptions struct {
 	StaticDelay  time.Duration // operator fallback before min samples; 0 => no hedging until samples exist
 	SkipWarm     bool          // warm prefix suppresses hedging entirely (skip-when-warm arm)
 	Oracle       WarmOracle    // nil => everything cold
+
+	// D28.1 (Proposed) gap-aware delay. DelayRule selects how the hedge delay is
+	// chosen once there are enough samples: "percentile" (default: cold p95 / warm
+	// p99) or "gap" (if the TTFT distribution is clearly bimodal, set the delay at
+	// the upper edge of the fast mode and let the budget ration the hedges;
+	// otherwise fall back to the percentile). Off unless DelayRule == "gap".
+	DelayRule     string  // FLUX_HEDGE_DELAY_RULE: "percentile" (default) | "gap"
+	GapRatio      float64 // FLUX_HEDGE_GAP_RATIO: a mode boundary is a consecutive-sample ratio ≥ this (in the upper half); <=1 disables
+	GapMinSamples int     // FLUX_HEDGE_GAP_MIN_SAMPLES: min samples before the gap rule engages
 }
+
+// Gap-rule defaults (D28.1). A 3× jump between adjacent upper-half samples is a
+// clear mode boundary for a multiplicative quantity like TTFT.
+const (
+	defaultGapRatio      = 3.0
+	defaultGapMinSamples = 50
+)
 
 // HedgePlan is the per-request hedge input the HTTP layer attaches to the
 // context: the compiled prefix hash, used for warmth lookup. (The gateway is
@@ -187,6 +203,24 @@ func (h *hedger) delay(key string, warm bool) (time.Duration, bool) {
 		need = 1
 	}
 	if ring := h.est[key]; ring != nil && ring.count >= need {
+		// D28.1: when the gap rule is on and there are enough samples, use the
+		// upper edge of the fast mode IF the distribution is clearly bimodal;
+		// otherwise fall through to the percentile. The budget caps the rate.
+		if h.opts.DelayRule == "gap" {
+			gm := h.opts.GapMinSamples
+			if gm < 1 {
+				gm = defaultGapMinSamples
+			}
+			ratio := h.opts.GapRatio
+			if ratio <= 1 {
+				ratio = defaultGapRatio
+			}
+			if ring.count >= gm {
+				if d, ok := ring.gapEdge(ratio); ok {
+					return d, true
+				}
+			}
+		}
 		p := coldPercentile
 		if warm {
 			p = warmPercentile
@@ -244,6 +278,43 @@ func (r *ttftRing) percentile(p float64) time.Duration {
 		rank = r.count - 1
 	}
 	return s[rank]
+}
+
+// gapEdge implements the D28.1 bimodal detector: a 1-D "maximum gap" split (the
+// largest-gap / natural-breaks heuristic, applied in log space because TTFT is
+// multiplicative — so a "gap" is a RATIO between adjacent samples). It scans the
+// upper half of the sorted samples (where a fast-mode→slow-mode boundary would
+// be, never below the median) for the largest adjacent ratio; if that ratio is
+// at least `ratio`, the distribution is treated as bimodal and the delay is set
+// at the upper edge of the fast mode (the sample just below the gap). Returns
+// ok=false when no such gap exists (unimodal) so the caller keeps the percentile.
+func (r *ttftRing) gapEdge(ratio float64) (time.Duration, bool) {
+	if r.count < 4 || ratio <= 1 {
+		return 0, false
+	}
+	s := make([]time.Duration, r.count)
+	copy(s, r.buf[:r.count])
+	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+	median := s[r.count/2]
+	var (
+		bestRatio float64
+		edge      time.Duration
+		found     bool
+	)
+	for i := 0; i+1 < r.count; i++ {
+		lo, hi := s[i], s[i+1]
+		if lo < median || lo <= 0 { // only look at the upper half; skip zero/neg
+			continue
+		}
+		gr := float64(hi) / float64(lo)
+		if gr > bestRatio {
+			bestRatio, edge, found = gr, lo, true
+		}
+	}
+	if !found || bestRatio < ratio {
+		return 0, false
+	}
+	return edge, true
 }
 
 // budgetWindow caps the fraction of routes that may hedge, over a rolling window
