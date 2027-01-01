@@ -68,8 +68,12 @@ from a `make loadgen` run; do not estimate.**
 ## Gemini implicit prompt caching (OpenAI-compat, observed)
 
 Manual probe (`evals/scripts/gemini_multiturn_repro.py --cache-probe`, 2027-01-01): the
-SAME ~40k-char/≈31k-token prompt (`temperature=0`) sent twice to Gemini's OpenAI-compat
-endpoint, `gemini-3.5-flash-lite`, non-streaming, raw `usage` captured.
+SAME **~160,000-char** prompt (our chars/4 estimator → ~40,000 est tokens) sent twice to
+Gemini's OpenAI-compat endpoint, `gemini-3.5-flash-lite`, `temperature=0`, non-streaming,
+raw `usage` captured. Gemini's tokenizer counted **31,178** prompt tokens, so our chars/4
+stand-in **over-counted this text by ~28%** (40,000 vs 31,178) — a reminder that chars/4
+is a rough estimator, not a token count (it sets pacing/feasibility margins, not billed
+figures).
 
 | Call | prompt_tokens | prompt_tokens_details.cached_tokens | completion_tokens |
 |---|---|---|---|
@@ -86,3 +90,9 @@ the reference agent already records per row. **Caveat:** this probe was non-stre
 direct to Gemini; the gateway forces streaming upstream, so a gateway run is needed to
 confirm Gemini's streaming usage chunk carries the same field before citing a cached
 number from a bench row (no such number is claimed here beyond this probe observation).
+
+**Next real run (Phase 4) — plan:** record **per-turn `cached_input_tokens`** (the
+per-turn instrumentation already carries the shape) and report a **cache-hit ratio
+(cached ÷ prompt tokens) per strategy**, which first **confirms the streaming usage chunk
+carries `prompt_tokens_details.cached_tokens`** end to end through the gateway. Only then
+cite a cached figure from a bench row.

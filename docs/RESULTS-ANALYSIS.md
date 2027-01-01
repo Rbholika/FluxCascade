@@ -147,14 +147,18 @@ explainable at row granularity. Per-turn instrumentation + tracing were added fo
 next real run.
 
 **Gemini implicit prompt caching (observed, OpenAI-compat).** A manual probe
-(`gemini_multiturn_repro.py --cache-probe`) sent the same ≈31k-token prompt twice to
+(`gemini_multiturn_repro.py --cache-probe`) sent the same ~160k-char prompt twice to
 `gemini-3.5-flash-lite`: the second call reported `usage.prompt_tokens_details.cached_tokens
 = 29132` of 31178 prompt tokens (≈93%); the first reported none. So Gemini **does**
 implicitly cache a repeated prompt over its OpenAI-compat endpoint — no cache configured.
 The gateway now maps that field to `cached_input_tokens` (already recorded per row).
+(Aside: Gemini counted 31,178 tokens for the ~160k-char text; our chars/4 stand-in
+estimated ~40k, **over-counting ~28%** — chars/4 is a pacing margin, not a token count.)
 Caveat: the probe was non-streaming and direct; the gateway streams upstream, so a
 gateway run must confirm the streaming usage chunk carries the field before any cached
-number is cited from a bench row. Numbers in docs/18.
+number is cited from a bench row. **Next real run (Phase 4):** record per-turn
+`cached_input_tokens` and report a cache-hit ratio (cached ÷ prompt) per strategy,
+confirming the streaming usage chunk carries the field end to end. Numbers in docs/18.
 
 **The model claimed a step it never performed; world-state scoring caught it, answer-
 text grading would not (D20).** `per_task / post_deploy_note`: the final answer says
