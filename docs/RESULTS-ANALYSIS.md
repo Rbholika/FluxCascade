@@ -5,10 +5,20 @@ summarized by `evals/analyze.py` (run it to regenerate the tables). Nothing is
 hand-typed from memory (D8). This is a **synthetic 6-task benchmark**; at N=6 the
 95% Wilson intervals are wide, so read each rate with its interval, not as a point.
 
-Sources (all at commit `195df47`, clean tree, 2026-12-31):
+**First run** (commit `195df47`, clean tree, 2026-12-31):
 - `2026-12-31_select-full-vs-rag_195df47.jsonl` — Gemini `gemini-3.5-flash-lite`, M2 selection.
 - `2026-12-31_real-free-tier_195df47.jsonl` — Groq `openai/gpt-oss-20b`, M6 completion.
 - `2026-12-31_real-failover-tax_195df47.jsonl` (+ `.ollama.log`) — Groq→Ollama `llama3.2:3b`, M7.
+
+**Re-run** (commit `d5cf2cf`, 2027-01-01), after the 4xx-surfacing fix and the gateway
+thought-signature passthrough landed — `real-failover-tax` was not re-run (M7 stays
+at the first run):
+- `2027-01-01_select-full-vs-rag_d5cf2cf.jsonl` — M2 selection.
+- `2027-01-01_real-free-tier_d5cf2cf.jsonl` — M6 completion.
+
+`analyze.py` shows the re-run (the latest published file per scenario); the first-run
+files stay published as the first run. Where a number moved between runs it is called
+out below; at N=6 both are directional.
 
 ## 1. Tool selection: RAG beats the full catalog on a real model (M2)
 
@@ -20,16 +30,27 @@ run. **Revised after run** additionally excludes one row that was not a selectio
 at all (see below); every revised number is labelled with its reason, never folded
 silently into the pre-registered figure.
 
+First run (195df47):
+
 | condition | tool schemas sent | input tokens (mean) | F1 (mean) | exact-match | 95% Wilson |
 |---|---|---|---|---|---|
 | full_catalog | 186–248 | ~32,177 | 0.167 | 1/6 | [0.03, 0.56] |
 | per_task (RAG, k≈9) — pre-registered | 9 | ~1,278 | 0.467 | 2/6 | [0.10, 0.70] |
 | per_task (RAG, k≈9) — revised after run | 9 | ~1,534 | 0.560 | 2/5 | [0.12, 0.77] |
 
-per_task selected a better tool set than full_catalog (F1 0.167 vs 0.467
-pre-registered / 0.560 revised). **No ratio is claimed**: at N=6 the 95% Wilson
-intervals are wide and overlap (full_catalog [0.03, 0.56] vs per_task revised
-[0.12, 0.77]), so this is **directional only**, not a significant difference.
+Re-run (d5cf2cf) — same central values, and this time **no** revised split was
+needed (no empty-body row, no cap hit):
+
+| condition | input tokens (mean) | F1 (mean) | exact-match | 95% Wilson |
+|---|---|---|---|---|
+| full_catalog | ~32,177 | 0.167 | 1/6 | [0.03, 0.56] |
+| per_task (RAG, k≈9) | ~1,523 | 0.467 | 2/6 | [0.10, 0.70] |
+
+per_task selected a better tool set than full_catalog (F1 0.167 vs 0.467; the first
+run's revised per_task was 0.560). **No ratio is claimed**: at N=6 the 95% Wilson
+intervals are wide and overlap (full_catalog [0.03, 0.56] vs per_task [0.10, 0.70]),
+so this is **directional only**, not a significant difference. Token reduction is
+~21× in both runs (re-run: mean full 32,177 / per_task 1,523).
 
 **Token reduction ≈ 21×**, computed as mean(full_catalog input, 32,177, N=6) /
 mean(per_task input, 1,534, N=5 — the revised set, excluding the 0-token pipeline-
@@ -43,29 +64,44 @@ not a wrong selection, so scoring it F1=0 would blame the model for a cut stream
 It is excluded as a pipeline error (count=1) in the revised number and kept in the
 pre-registered one.
 
-**Gemini follow-up-turn caveat (to investigate — see STEP-17 §Gemini / commit 3).**
-Every one of the 12 select rows carries an error: 11 returned `503 "all providers
-failed: gemini:rejected"` on the *follow-up* turn (turn 2, after the tool result
-was sent back), and the 12th is the empty body above. The F1 values are valid
-**turn-1 selection snapshots** (captured before the 503), but **no task completed
-on Gemini**. The 503 hits both conditions equally, so it does not bias the
-selection comparison — but it means this run measures selection only, and the
-multi-turn path against Gemini is broken (tracked for a fix).
+**Gemini follow-up-turn failure — root cause confirmed.** Every select row errors on
+the *follow-up* turn (turn 2, after the tool result is sent back); the F1 values are
+valid **turn-1 selection snapshots** (captured before the error), but **no task
+completed on Gemini** in either run. What changed between runs is the *diagnosis*:
+- First run (195df47): the gateway returned a blanket `503 "all providers failed:
+  gemini:rejected"` (11 rows) + one empty-body transport cut — cause opaque.
+- Re-run (d5cf2cf), after the 4xx-surfacing fix: the gateway now returns Gemini's
+  **real `400`**: *"Function call is missing a thought_signature in functionCall
+  parts … Please refer to https://aistudio.google.com/docs/thought-signatures"* on
+  all 12 rows. Gemini 3 requires the `thought_signature` (carried on
+  `tool_calls[].extra_content`) echoed on the follow-up turn or it 400s.
+
+So the cause is proven, and the gateway now has the thought-signature passthrough
+(golden + mock tests green). But the re-run still shows 0 completion on Gemini
+because the **reference agent** rebuilds the assistant message from its parsed
+`ChatResult` and drops `extra_content` — so the signature never reaches the
+follow-up request. Remaining work: carry `extra_content` through the agent client,
+then re-run for a true Gemini multi-turn completion. This is an agent-harness gap,
+not a model limitation, and it does not bias the turn-1 selection comparison.
 
 `full_catalog` here means 186–248 tool schemas (the real + distractor catalog
 filtered by the task's role mask), not the full 258.
 
 ## 2. Completion on a free 20B model (M6)
 
-| scenario | completion | 95% Wilson | N | excluded |
-|---|---|---|---|---|
-| real-free-tier (Groq `openai/gpt-oss-20b`, per_task) — pre-registered | 0.17 | [0.03, 0.56] | 6 | 0 |
-| real-free-tier — revised after run | 0.20 | [0.04, 0.62] | 5 | 1 (cap_truncated) |
+| run | scenario | completion | 95% Wilson | N | excluded |
+|---|---|---|---|---|---|
+| first (195df47) | real-free-tier per_task — pre-registered | 0.17 | [0.03, 0.56] | 6 | 0 |
+| first (195df47) | real-free-tier per_task — revised after run | 0.20 | [0.04, 0.62] | 5 | 1 (cap_truncated) |
+| re-run (d5cf2cf) | real-free-tier per_task | 0.33 | [0.10, 0.70] | 6 | 0 |
 
-The gateway and retrieval did their job: tool **selection** was correct on 3 of 6
-tasks (F1 = 1.0 on `check_commit`, `offload_logs`, `summarize_incident`) — none of
-the six errored. But the free 20B model completed only 1 of 6 tasks end-to-end. The
-per-task breakdown (in STEP-17.md §M6) attributes each miss; the headline points:
+The re-run completed **2 of 6** (`check_commit`, `offload_logs`) vs 1 of 6 first run
+— temp-0.8 sampling variance at N=6, directional either way. No exclusions this run:
+`find_pr_for_file` emitted 960 output tokens (under the 1024 cap, so no
+cap-truncation), and there was no empty-body row. The gateway and retrieval did
+their job: tool **selection** was correct on ≥3 of 6 tasks (F1 = 1.0) in both runs —
+none of the six errored. The per-task breakdown (in STEP-17.md §M6) attributes each
+miss; the headline points (from the first run, where the cap hit occurred):
 
 - `find_pr_for_file` emitted exactly **1024 output tokens on a single turn** — the
   Groq `max_tokens` cap — and never produced a tool call. The loop only flags
@@ -122,6 +158,8 @@ measured reason to keep the prefix stable across providers.
   carries a measurable (~1.2 s) prompt-cache rebuild tax; the resilience router
   completes chaos-429 runs the no-router baseline cannot (Table D, mock).
 - **Don't support (yet):** any ratio or significance claim for M2 at N=6 (the F1
-  intervals overlap); any end-to-end completion claim for a free 20B agent model;
-  any cost number (we paid $0, list price TBD); anything about Gemini multi-turn
-  completion (every follow-up turn 503'd — see §1 caveat).
+  intervals overlap); any end-to-end completion claim for a free 20B agent model
+  (M6 was 1/6 then 2/6 — directional); any cost number (we paid $0, list price TBD);
+  anything about Gemini multi-turn completion (every follow-up turn fails — now with
+  the real `400 missing thought_signature`; cause proven, agent-side echo pending —
+  see §1).

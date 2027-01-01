@@ -156,6 +156,29 @@ never a blanket 503. So once quotas reset, a re-run will show Gemini's actual 40
 text (e.g. the missing-`thought_signature` message) in the result rows instead of
 `gemini:rejected`.
 
+## Re-run (d5cf2cf, 2027-01-01) — what it confirmed
+`select-full-vs-rag` + `real-free-tier` were re-run after the 4xx fix and the gateway
+thought-signature passthrough landed (`real-failover-tax` not re-run; M7 stays at the
+first run `195df47`). Published as the latest file per scenario, so `analyze.py` shows
+the re-run; the first-run files stay as the first run.
+
+- **4xx fix confirmed in production.** All 12 `select` follow-up turns now return the
+  **real Gemini `400`**: *"Function call is missing a thought_signature in functionCall
+  parts … Please refer to https://aistudio.google.com/docs/thought-signatures"* —
+  not `503 gemini:rejected`. The per-condition gateway log (now kept under
+  `evals/results/logs/`, gitignored) recorded `route failed … rejected_status:400`
+  (status only, no body). This is the cause, proven end to end.
+- **Still 0 completion on Gemini — agent gap, not the gateway.** The gateway carries
+  `extra_content` correctly (golden + mock tests), but the reference agent rebuilds
+  the assistant message from its parsed `ChatResult` and drops `extra_content`, so the
+  signature never reaches the follow-up request. **Next step: carry `extra_content`
+  through `evals/agent` (client + loop), then re-run** for a true Gemini multi-turn.
+- **Numbers.** M2 central values unchanged (full_catalog F1 0.167 / 1-of-6; per_task
+  0.467 / 2-of-6); token reduction ~21× (32,177 / 1,523). No pre-registered/revised
+  split this run — no empty-body row and no cap hit (`find_pr_for_file` out=960 < 1024).
+  M6 rose to **2/6** [0.10, 0.70] (`check_commit` + `offload_logs`) from 1/6 — temp-0.8
+  sampling variance at N=6, directional.
+
 ## Re-run plan (dry-run only)
 The scoring rules (a/b/c) and the 4xx-surfacing fix are already in the code, so a
 re-run needs no further changes — revised scoring and the real Gemini 400 will show
