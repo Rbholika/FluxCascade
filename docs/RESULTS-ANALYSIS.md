@@ -286,6 +286,44 @@ This is what the gateway is for: a failover that breaks the backend's prompt cac
 costs ~1.2 s of prompt re-evaluation per turn until it re-warms — a concrete,
 measured reason to keep the prefix stable across providers.
 
+## 4. Hedged requests against the tail (D28, mock-only, OFF by default)
+
+**What hedging is for.** Failover (D11) only fires on an *error* before the first
+byte. It does nothing for the **gray failure** that dominates a provider's tail — a
+call that is slow-but-alive, a TTFT far out in the p99, with no error to react to.
+A hedged request arms a timer after the primary starts and, if the primary is still
+silent, races the same request on a second provider, taking whichever answers first
+and cancelling the loser (strictly before the first forwarded byte, D11).
+
+The D28 mechanism is built and tested but ships **disabled**, because the
+pre-registered accept criteria were not met on the mock sweep. Two pre-registered
+runs, both reported:
+
+- **Run 1 (`3e6b713`) — REJECT at both tails.** At a 3 % synthetic tail the point
+  p99 drops ~92 % (413 → 31 ms) with p50 ≈ off and extra-requests within budget, but
+  the **95 % bootstrap p99-drop CI lower bound is ≤ 0**, so the p99 gate fails. At a
+  10 % tail p99 is unchanged: the percentile hedge-delay sits *inside* the tail, so
+  hedging rarely fires (the pre-registered "p95 can't help past a ~5 % tail"). The
+  CI is unstable because TTFT here is **bimodal** and p99 lands on the mass boundary
+  (~1.5 % of requests are the slow mode at a 3 % cold tail) — see INCIDENTS E34.
+- **Run 2 (`e8e6180`) — pre-registered BEFORE running, a proportion metric.**
+  Tail-exceedance `P(TTFT > 100 ms)` with a Wilson 95 % CI has no mass-boundary
+  discontinuity. The default **ACCEPTs at 3 %** (exceedance 1.1 % → 0.0 %,
+  non-overlapping CIs) and **REJECTs at 10 %** (4.0 % → 3.0 %, overlapping) —
+  prediction hit. A fixed-delay `static` arm halves exceedance even at 10 % (a
+  labelled post-hoc observation, not the default).
+
+Run 2 does **not** overturn Run 1; the originally pre-registered p99 criterion stands,
+so hedging stays off. The honest read: the mechanism works against a modest tail,
+two pre-registered metrics disagree at 3 % only because the percentile CI is the
+unstable one on bimodal data, and the whole thing rests on a **synthetic** tail.
+
+**Caveat — mechanism, not assumption.** The chaos mock injects the tail *and* encodes
+D28's own premise that a warm prefix has no tail (tail fires only on cold/miss
+prefixes). So the sweep validates that the hedging **mechanism** cuts a tail it is
+given; it does **not** validate that real providers behave this way. Turning hedging
+on for real providers waits on a later ADR (quota, D28) and a real-tail measurement.
+
 ## What the numbers do and don't support
 
 - **Support:** RAG tool-selection reduces prompt tokens ~21× and points to better

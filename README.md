@@ -149,6 +149,8 @@ M7 is Groq→Ollama `llama3.2:3b`, `2026-12-31_real-failover-tax_195df47.jsonl` 
 
 Per-turn latency on Gemini is not explained by gateway overhead (no extra upstream calls per turn) or prompt size; it is partly the turn mix (full_catalog has many short wrong-tool turns), and the remainder is not explainable at row granularity. Per-turn instrumentation + tracing were added for the next real run.
 
+**Hedging** (`D28`, mock-only, synthetic tail, OFF by default): a pre-registered tail-exceedance metric `P(TTFT>100ms)` fell 1.1% → 0.0% at a 3% tail (ACCEPT) but did not improve at a 10% tail (4.0% vs 3.0%, REJECT); the originally pre-registered p99 gate was REJECT at both tails (bimodal-CI instability, `E34`).
+
 <!-- CHECK_NUMBERS:END -->
 
 <details>
