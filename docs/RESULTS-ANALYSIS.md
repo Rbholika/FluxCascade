@@ -137,16 +137,21 @@ the file's actual per-turn tokens:
   multi-turn (walk the grown prompt, as `est_task_turn_tokens` already does for
   feasibility) — harmless today, but it would matter on a tighter-TPM provider.
 
-**World-state scoring caught a hallucinated action (supports D20).** `per_task /
-post_deploy_note`: the model's final answer says *"I have checked the deploy manifest
-and posted a status update to `#deploys`"*, and the `answer_contains` assertion
-**passed** on that text — but `message_posted` and `tool_called` **failed**, because no
-Slack post ever happened in the world (it called `gitforge__upload_files` /
-`sourcebin__provision_or_update_blob` / `slack__slack_post_message` with the wrong
-effect). Text-only grading would have scored this a success; **world-state grading
-caught the hallucinated action** and scored it a failure (F1 0.40, `success=False`).
-This is the concrete case for deterministic, side-effect-based scoring over an
-answer-text or LLM judge (D20).
+**The model claimed a step it never performed; world-state scoring caught it, answer-
+text grading would not (D20).** `per_task / post_deploy_note`: the final answer says
+*"I have checked the deploy manifest and posted a status update to `#deploys`"*, and
+the `answer_contains` assertion **passed** on that text. But the model **never called
+`filesystem__read_file`** (it made no filesystem call at all), so the "checked the
+deploy manifest" claim is unsupported — `tool_called: filesystem__read_file`
+**failed**. It *did* call `slack__slack_post_message` (along with
+`gitforge__upload_files` / `sourcebin__provision_or_update_blob`), so a post happened;
+the `message_posted` assertion still **failed** because the post did not match the
+expected channel/content (`#deploys` containing "canary"). The row stores tool-call
+*names* only — the posted message's args are **not recorded** — so we can't show what
+was posted, only that it didn't satisfy the assertion. Net: F1 0.40, `success=False`.
+Answer-text grading would have scored the manifest claim a success; deterministic,
+side-effect-based scoring (the tool-call and world-state assertions) caught it. This
+is the concrete case for deterministic scoring over an answer-text or LLM judge (D20).
 
 The revised exclusion: one `per_task` row (`post_deploy_note`) shows `in=0, out=0,
 turns=1` with the error `empty or malformed body (mid-stream cut?)`. That is a

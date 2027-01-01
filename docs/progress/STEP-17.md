@@ -235,10 +235,13 @@ retrieval-py is unchanged. From the file (`…_select-full-vs-rag_786ac4b.jsonl`
   under-estimates per_task multi-turn (offload_logs 7,299 vs 1,416 est) but per_task is
   tiny vs TPM, and it is **not** low for full_catalog (est 43,179 ≥ actual 33,988) — so
   the 429 is burstiness/RPM, not a prompt under-estimate. Follow-up: history-aware est.
-- **World-state scoring caught a hallucination (D20).** `per_task/post_deploy_note`'s
-  answer claims a Slack post (`answer_contains` passed) but `message_posted` +
-  `tool_called` failed — no post happened in the world. Text grading would pass it;
-  side-effect grading failed it. The case for deterministic scoring over an LLM judge.
+- **The model claimed a step it never performed (D20).** `per_task/post_deploy_note`'s
+  answer says it *"checked the deploy manifest"*, but it never called
+  `filesystem__read_file` (no filesystem call at all) — `tool_called` failed on that.
+  It *did* call `slack__slack_post_message`, so a post happened, but `message_posted`
+  failed (wrong channel/content vs expected `#deploys`/"canary"); the posted args are
+  not recorded in the row. `answer_contains "posted"` passed on the text. World-state
+  scoring caught the unperformed manifest check; answer-text grading would not (D20).
 
 ## Re-run plan (dry-run only)
 The scoring rules (a/b/c) and the 4xx-surfacing fix are already in the code, so a
