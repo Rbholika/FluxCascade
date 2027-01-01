@@ -39,8 +39,11 @@ type armResult struct {
 	Tail        float64            `json:"tail_frac"`
 	ColdFrac    float64            `json:"cold_frac"`
 	Budget      float64            `json:"budget"`
-	Seed        int64              `json:"seed,omitempty"` // chaos seed the gateway ran with (provenance; pooled in -pareto)
-	Rule        string             `json:"rule,omitempty"` // hedge delay rule label: "p95" | "gap"
+	Seed        int64              `json:"seed,omitempty"`         // chaos seed the gateway ran with (provenance; pooled in -pareto)
+	Rule        string             `json:"rule,omitempty"`         // hedge delay rule label: "p95" | "gap"
+	GatewayRule string             `json:"gateway_rule,omitempty"` // delay_rule read back from /debug/hedge (guard)
+	DelaySource string             `json:"delay_source,omitempty"` // cold-key delay source at end of run: static|percentile|gap
+	DelayMs     float64            `json:"delay_ms,omitempty"`     // cold-key delay the router would arm at end of run
 	N           int                `json:"n"`
 	RPS         int                `json:"rps"`
 	P50         float64            `json:"p50_ms"`
@@ -76,6 +79,7 @@ func main() {
 	seed := flag.Int64("seed", 0, "chaos seed the gateway ran with (label, recorded in the row; pooled across seeds by -pareto)")
 	rule := flag.String("rule", "", "hedge delay rule label recorded in the row: p95 | gap")
 	pareto := flag.Bool("pareto", false, "with -compare: print the EXPLORATORY per-tail Pareto table (pools seeds by tail×budget×rule; no verdicts)")
+	snap := flag.Bool("snap", false, "print /debug/hedge cold-key snapshots before/mid/after the measured window (delay source, delay, gap probe)")
 	flag.Parse()
 
 	if *compare != "" {
@@ -100,7 +104,7 @@ func main() {
 		return
 	}
 
-	res, err := runArm(*gw, *key, *arm, *tail, *coldFrac, *budget, *n, *warmup, *rps)
+	res, err := runArm(*gw, *key, *arm, *rule, *tail, *coldFrac, *budget, *n, *warmup, *rps, *snap)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "run:", err)
 		os.Exit(1)
@@ -116,7 +120,7 @@ func main() {
 	fmt.Printf("wrote %s (synthetic tail+jitter — %s)\n", *out, res.Note)
 }
 
-func runArm(gw, key, arm string, tail, coldFrac, budget float64, n, warmup, rps int) (armResult, error) {
+func runArm(gw, key, arm, rule string, tail, coldFrac, budget float64, n, warmup, rps int, snap bool) (armResult, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	url := strings.TrimRight(gw, "/") + "/v1/chat/completions"
 	hdr := map[string]string{
@@ -145,6 +149,42 @@ func runArm(gw, key, arm string, tail, coldFrac, budget float64, n, warmup, rps 
 		_, _, _, _ = req(isCold(), fmt.Sprintf("w%d", i))
 	}
 
+	// GUARD (E37): read the delay rule back from the gateway and refuse to run if
+	// it disagrees with the -rule label, so a mislabelled row can never be published.
+	pre, err := fetchHedge(client, gw, key)
+	if err != nil {
+		return armResult{}, fmt.Errorf("debug/hedge: %w", err)
+	}
+	if rule != "" && arm != "off" {
+		want := "percentile"
+		if rule == "gap" {
+			want = "gap"
+		}
+		if pre.DelayRule != want {
+			return armResult{}, fmt.Errorf("rule mismatch: -rule=%q expects gateway delay_rule=%q but gateway reports %q (refusing to publish a mislabelled row)", rule, want, pre.DelayRule)
+		}
+	}
+	// GUARD (E37): after warmup the cold estimator should hold roughly one sample
+	// per cold request. If it is far short, the warmth oracle mis-keyed cold
+	// requests as warm — its state was not reset between cells and this cell's cold
+	// prefixes are already warm from an earlier identical cell. That starves the
+	// cold key and silently defeats hedging, so refuse rather than publish a row
+	// whose delay rule never had data to act on.
+	if arm != "off" {
+		expect := int(float64(warmup) * coldFrac * 0.3)
+		if expect < 10 {
+			expect = 10
+		}
+		if ck := pre.coldKey(); ck.Count < expect {
+			return armResult{}, fmt.Errorf("cold estimator starved after warmup: primary|cold count=%d < %d expected — warmth state polluted across cells (reset the warmth store before each cell)", ck.Count, expect)
+		}
+	}
+	if snap {
+		ck := pre.coldKey()
+		fmt.Printf("  [snap BEFORE] arm=%s rule=%s gw_rule=%s | cold: n=%d source=%s delay=%.1fms p95=%.1f p99=%.1f gap{ratio=%.1f edge=%.1f found=%v}\n",
+			arm, rule, pre.DelayRule, ck.Count, ck.DelaySource, ck.DelayMs, ck.P95Ms, ck.P99Ms, ck.GapBestRatio, ck.GapEdgeMs, ck.GapFound)
+	}
+
 	ttfts := make([]float64, 0, n)
 	paired := make(map[string]float64, n)
 	winners := map[string]int{}
@@ -154,6 +194,12 @@ func runArm(gw, key, arm string, tail, coldFrac, budget float64, n, warmup, rps 
 	defer ticker.Stop()
 	for i := 0; i < n; i++ {
 		<-ticker.C
+		if snap && i == n/2 {
+			mid, _ := fetchHedge(client, gw, key)
+			ck := mid.coldKey()
+			fmt.Printf("  [snap MID   ] i=%d | cold: n=%d source=%s delay=%.1fms p95=%.1f p99=%.1f gap{ratio=%.1f edge=%.1f found=%v} fired=%d\n",
+				i, ck.Count, ck.DelaySource, ck.DelayMs, ck.P95Ms, ck.P99Ms, ck.GapBestRatio, ck.GapEdgeMs, ck.GapFound, mid.FiredTotal)
+		}
 		nonce := fmt.Sprintf("m%d", i) // identical across arms ⇒ paired
 		ms, h, winner, err := req(isCold(), nonce)
 		if err != nil {
@@ -175,16 +221,22 @@ func runArm(gw, key, arm string, tail, coldFrac, budget float64, n, warmup, rps 
 	if total > 0 {
 		rate = float64(hedged) / float64(total)
 	}
-	reportedBudget, cp50, cp99, fired := hedgeStats(client, gw, key)
-	effBudget := budget     // the -budget flag is only a fallback label
-	if reportedBudget > 0 { // the gateway's own configured budget (authoritative)
-		effBudget = reportedBudget
+	post, _ := fetchHedge(client, gw, key)
+	ck := post.coldKey()
+	if snap {
+		fmt.Printf("  [snap AFTER ] arm=%s | cold: n=%d source=%s delay=%.1fms p95=%.1f p99=%.1f gap{ratio=%.1f edge=%.1f found=%v} fired=%d budget=%.2f\n",
+			arm, ck.Count, ck.DelaySource, ck.DelayMs, ck.P95Ms, ck.P99Ms, ck.GapBestRatio, ck.GapEdgeMs, ck.GapFound, post.FiredTotal, post.Budget)
+	}
+	effBudget := budget  // the -budget flag is only a fallback label
+	if post.Budget > 0 { // the gateway's own configured budget (authoritative)
+		effBudget = post.Budget
 	}
 	return armResult{
 		Arm: arm, Tail: tail, ColdFrac: coldFrac, Budget: effBudget, N: n, RPS: rps,
 		P50: pctl(ttfts, 50), P95: pctl(ttfts, 95), P99: pctl(ttfts, 99),
-		HedgedRate: rate, CancelP50Ms: cp50, CancelP99Ms: cp99, FiredTotal: fired,
+		HedgedRate: rate, CancelP50Ms: post.CancelP50Ms, CancelP99Ms: post.CancelP99Ms, FiredTotal: post.FiredTotal,
 		Winners: winners, Errors: errs, TTFTs: ttfts, Paired: paired,
+		GatewayRule: post.DelayRule, DelaySource: ck.DelaySource, DelayMs: ck.DelayMs,
 		Note: "tail+jitter injected by chaos decorator (cache-aware: cold prefixes only), not a real provider",
 		TS:   time.Now().UTC().Format(time.RFC3339),
 	}, nil
@@ -224,30 +276,61 @@ type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
-// hedgeStats reads GET /debug/hedge: the arm's own configured budget (so the
-// verdict checks against what the gateway actually enforced, not the -budget
-// flag), cancel-latency percentiles, and the cumulative fired count.
-func hedgeStats(c *http.Client, gw, key string) (budget, p50, p99 float64, fired int64) {
+// keyStat / hedgeSnapshot mirror the gateway's /debug/hedge payload, including
+// the D28.1 delay diagnostics (which rule decided, the delay it would arm, and
+// the raw gap-probe output). We read these back so the sweep records what the
+// gateway ACTUALLY computed — not what the -rule label claims.
+type keyStat struct {
+	Count        int     `json:"count"`
+	P95Ms        float64 `json:"p95_ms"`
+	P99Ms        float64 `json:"p99_ms"`
+	DelaySource  string  `json:"delay_source"`
+	DelayMs      float64 `json:"delay_ms"`
+	GapBestRatio float64 `json:"gap_best_ratio"`
+	GapEdgeMs    float64 `json:"gap_edge_ms"`
+	GapFound     bool    `json:"gap_found"`
+}
+
+type hedgeSnapshot struct {
+	Budget      float64            `json:"budget"`
+	DelayRule   string             `json:"delay_rule"`
+	FiredTotal  int64              `json:"fired_total"`
+	CancelP50Ms float64            `json:"cancel_p50_ms"`
+	CancelP99Ms float64            `json:"cancel_p99_ms"`
+	Keys        map[string]keyStat `json:"keys"`
+}
+
+// fetchHedge reads GET /debug/hedge into a full snapshot.
+func fetchHedge(c *http.Client, gw, key string) (hedgeSnapshot, error) {
+	var s hedgeSnapshot
 	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(gw, "/")+"/debug/hedge", nil)
 	if err != nil {
-		return 0, 0, 0, 0
+		return s, err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, 0, 0, 0
+		return s, err
 	}
 	defer resp.Body.Close()
-	var s struct {
-		Budget      float64 `json:"budget"`
-		FiredTotal  int64   `json:"fired_total"`
-		CancelP50Ms float64 `json:"cancel_p50_ms"`
-		CancelP99Ms float64 `json:"cancel_p99_ms"`
+	err = json.NewDecoder(resp.Body).Decode(&s)
+	return s, err
+}
+
+// coldKey returns the cold estimator key that drives the tail: the HIGHEST-count
+// "|cold" key. (There are several — primary|cold and backup|cold — and Go map
+// iteration is randomised, so "first match" would flip between them. The primary
+// handles all traffic, so its cold key dominates; picking max-count is robust to
+// provider naming.)
+func (s hedgeSnapshot) coldKey() keyStat {
+	var best keyStat
+	found := false
+	for k, v := range s.Keys {
+		if strings.HasSuffix(k, "|cold") && (!found || v.Count > best.Count) {
+			best, found = v, true
+		}
 	}
-	if json.NewDecoder(resp.Body).Decode(&s) != nil {
-		return 0, 0, 0, 0
-	}
-	return s.Budget, s.CancelP50Ms, s.CancelP99Ms, s.FiredTotal
+	return best
 }
 
 // chatBodyFor builds a streaming OpenAI chat request. The system prompt is the

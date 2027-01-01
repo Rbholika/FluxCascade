@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,7 +135,8 @@ func (h *hedger) markFired() {
 // FLUX_DEBUG_TIMING). Durations are milliseconds.
 type HedgeStats struct {
 	Enabled       bool               `json:"enabled"`
-	Budget        float64            `json:"budget"` // configured extra-request budget (fraction)
+	Budget        float64            `json:"budget"`     // configured extra-request budget (fraction)
+	DelayRule     string             `json:"delay_rule"` // configured rule: "percentile" (default) | "gap"
 	FiredTotal    int64              `json:"fired_total"`
 	CancelSamples int                `json:"cancel_samples"`
 	CancelP50Ms   float64            `json:"cancel_p50_ms"`
@@ -142,12 +144,19 @@ type HedgeStats struct {
 	Keys          map[string]KeyStat `json:"keys"` // per (provider|warm) estimator state
 }
 
-// KeyStat is one estimator key's sample count and the delay percentiles the
-// router would pick from it (p95 for cold, p99 for warm).
+// KeyStat is one estimator key's sample count, the delay percentiles, and the
+// delay the router WOULD pick right now with the configured rule — including
+// which rule decided and the raw gap-probe output (so "gap engaged but unimodal"
+// is distinguishable from "gap never ran").
 type KeyStat struct {
-	Count int     `json:"count"`
-	P95Ms float64 `json:"p95_ms"`
-	P99Ms float64 `json:"p99_ms"`
+	Count        int     `json:"count"`
+	P95Ms        float64 `json:"p95_ms"`
+	P99Ms        float64 `json:"p99_ms"`
+	DelaySource  string  `json:"delay_source"` // static | percentile | gap | none
+	DelayMs      float64 `json:"delay_ms"`     // the delay the router would arm now
+	GapBestRatio float64 `json:"gap_best_ratio"`
+	GapEdgeMs    float64 `json:"gap_edge_ms"`
+	GapFound     bool    `json:"gap_found"`
 }
 
 // HedgeStats returns a snapshot of hedge telemetry (safe to call concurrently).
@@ -158,6 +167,10 @@ func (r *Router) HedgeStats() HedgeStats {
 		return s
 	}
 	s.Budget = h.opts.Budget
+	s.DelayRule = h.opts.DelayRule
+	if s.DelayRule == "" {
+		s.DelayRule = "percentile"
+	}
 	s.FiredTotal = atomic.LoadInt64(&h.firedTotal)
 	h.statMu.Lock()
 	if h.cancelLat != nil {
@@ -169,10 +182,17 @@ func (r *Router) HedgeStats() HedgeStats {
 	s.Keys = map[string]KeyStat{}
 	h.mu.Lock()
 	for k, ring := range h.est {
+		warm := strings.HasSuffix(k, "|warm")
+		dec := h.delayFor(ring, warm) // EXACTLY what the routing path would compute
 		s.Keys[k] = KeyStat{
-			Count: ring.count,
-			P95Ms: float64(ring.percentile(95).Microseconds()) / 1000.0,
-			P99Ms: float64(ring.percentile(99).Microseconds()) / 1000.0,
+			Count:        ring.count,
+			P95Ms:        float64(ring.percentile(95).Microseconds()) / 1000.0,
+			P99Ms:        float64(ring.percentile(99).Microseconds()) / 1000.0,
+			DelaySource:  dec.source,
+			DelayMs:      float64(dec.delay.Microseconds()) / 1000.0,
+			GapBestRatio: dec.gapRatio,
+			GapEdgeMs:    float64(dec.gapEdge.Microseconds()) / 1000.0,
+			GapFound:     dec.gapFound,
 		}
 	}
 	h.mu.Unlock()
@@ -198,14 +218,35 @@ func hedgeKey(provider string, warm bool) string {
 func (h *hedger) delay(key string, warm bool) (time.Duration, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	dec := h.delayFor(h.est[key], warm)
+	return dec.delay, dec.ok
+}
+
+// delayDecision is delayFor's full result: the delay the router picks plus the
+// diagnostics the /debug/hedge endpoint exposes (which rule decided, and the gap
+// probe's raw output even when it did not fire). It exists so the debug snapshot
+// reports EXACTLY what the routing path computes — no separate re-derivation.
+type delayDecision struct {
+	source   string        // "static" | "percentile" | "gap" | "none"
+	delay    time.Duration // the delay the router would arm the timer at
+	ok       bool          // false => hedging stays off (no usable delay)
+	gapRatio float64       // largest upper-half adjacent ratio the gap probe saw
+	gapEdge  time.Duration // the fast-mode edge the probe would pick
+	gapFound bool          // probe saw a ratio >= the configured threshold
+}
+
+// delayFor computes the delay decision for a ring at the given warmth WITHOUT
+// locking (the caller holds h.mu). The gap probe runs whenever the rule is "gap"
+// and there are enough samples, so its raw ratio/edge are reported even when it
+// does not clear the threshold (that is how we tell "gap engaged but unimodal"
+// from "gap never ran").
+func (h *hedger) delayFor(ring *ttftRing, warm bool) delayDecision {
 	need := h.opts.MinSamples
 	if need < 1 {
 		need = 1
 	}
-	if ring := h.est[key]; ring != nil && ring.count >= need {
-		// D28.1: when the gap rule is on and there are enough samples, use the
-		// upper edge of the fast mode IF the distribution is clearly bimodal;
-		// otherwise fall through to the percentile. The budget caps the rate.
+	if ring != nil && ring.count >= need {
+		var d delayDecision
 		if h.opts.DelayRule == "gap" {
 			gm := h.opts.GapMinSamples
 			if gm < 1 {
@@ -216,8 +257,10 @@ func (h *hedger) delay(key string, warm bool) (time.Duration, bool) {
 				ratio = defaultGapRatio
 			}
 			if ring.count >= gm {
-				if d, ok := ring.gapEdge(ratio); ok {
-					return d, true
+				d.gapRatio, d.gapEdge, d.gapFound = ring.gapProbe(ratio)
+				if d.gapFound {
+					d.source, d.delay, d.ok = "gap", d.gapEdge, true
+					return d
 				}
 			}
 		}
@@ -225,12 +268,13 @@ func (h *hedger) delay(key string, warm bool) (time.Duration, bool) {
 		if warm {
 			p = warmPercentile
 		}
-		return ring.percentile(p), true
+		d.source, d.delay, d.ok = "percentile", ring.percentile(p), true
+		return d
 	}
 	if h.opts.StaticDelay > 0 {
-		return h.opts.StaticDelay, true
+		return delayDecision{source: "static", delay: h.opts.StaticDelay, ok: true}
 	}
-	return 0, false
+	return delayDecision{source: "none"}
 }
 
 func (h *hedger) record(key string, ttft time.Duration) {
@@ -280,41 +324,39 @@ func (r *ttftRing) percentile(p float64) time.Duration {
 	return s[rank]
 }
 
-// gapEdge implements the D28.1 bimodal detector: a 1-D "maximum gap" split (the
+// gapProbe implements the D28.1 bimodal detector: a 1-D "maximum gap" split (the
 // largest-gap / natural-breaks heuristic, applied in log space because TTFT is
 // multiplicative — so a "gap" is a RATIO between adjacent samples). It scans the
 // upper half of the sorted samples (where a fast-mode→slow-mode boundary would
-// be, never below the median) for the largest adjacent ratio; if that ratio is
-// at least `ratio`, the distribution is treated as bimodal and the delay is set
-// at the upper edge of the fast mode (the sample just below the gap). Returns
-// ok=false when no such gap exists (unimodal) so the caller keeps the percentile.
-func (r *ttftRing) gapEdge(ratio float64) (time.Duration, bool) {
+// be, never below the median) for the largest adjacent ratio. It ALWAYS returns
+// the best ratio seen and the sample just below it (the candidate fast-mode edge),
+// plus `found` = whether that ratio cleared `ratio`. Reporting the raw ratio even
+// when it did not clear lets the debug endpoint distinguish "unimodal" from "gap
+// never ran".
+func (r *ttftRing) gapProbe(ratio float64) (bestRatio float64, edge time.Duration, found bool) {
 	if r.count < 4 || ratio <= 1 {
-		return 0, false
+		return 0, 0, false
 	}
 	s := make([]time.Duration, r.count)
 	copy(s, r.buf[:r.count])
 	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
 	median := s[r.count/2]
-	var (
-		bestRatio float64
-		edge      time.Duration
-		found     bool
-	)
 	for i := 0; i+1 < r.count; i++ {
 		lo, hi := s[i], s[i+1]
 		if lo < median || lo <= 0 { // only look at the upper half; skip zero/neg
 			continue
 		}
-		gr := float64(hi) / float64(lo)
-		if gr > bestRatio {
-			bestRatio, edge, found = gr, lo, true
+		if gr := float64(hi) / float64(lo); gr > bestRatio {
+			bestRatio, edge = gr, lo
 		}
 	}
-	if !found || bestRatio < ratio {
-		return 0, false
-	}
-	return edge, true
+	return bestRatio, edge, bestRatio >= ratio
+}
+
+// gapEdge is the boolean wrapper used by the routing decision and unit tests.
+func (r *ttftRing) gapEdge(ratio float64) (time.Duration, bool) {
+	_, edge, found := r.gapProbe(ratio)
+	return edge, found
 }
 
 // budgetWindow caps the fraction of routes that may hedge, over a rolling window

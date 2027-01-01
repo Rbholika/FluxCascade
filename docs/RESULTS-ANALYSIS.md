@@ -318,6 +318,17 @@ so hedging stays off. The honest read: the mechanism works against a modest tail
 two pre-registered metrics disagree at 3 % only because the percentile CI is the
 unstable one on bimodal data, and the whole thing rests on a **synthetic** tail.
 
+**Possibly confounded (E37).** In both runs the **10 %-tail `default` and `skipwarm`
+cells** are possibly confounded: the sweep shared warmth state (Redis) across cells,
+so these cold requests were likely keyed *warm*, starving the cold estimator
+(`skipwarm` fired 0 — the tell). The 3 % cells, the `off` baseline, and the
+estimator-independent `static` arm are unaffected. The "percentile can't help at a
+10 % tail" reading does not rest on those cells alone — it is **independently
+confirmed on clean (flushed) state** by the D28.1 exploratory grid (percentile
+exceedance 5.1 %→5.1 %, hedge delay ≈ 414 ms, inside the slow mode), where the
+**gap-aware delay does cut it** (→ 0.0 % at budget ≥ 0.10). That is exploratory, not a
+verdict, and awaits a pre-registered Run 3. See INCIDENTS E37.
+
 **Caveat — mechanism, not assumption.** The chaos mock injects the tail *and* encodes
 D28's own premise that a warm prefix has no tail (tail fires only on cold/miss
 prefixes). So the sweep validates that the hedging **mechanism** cuts a tail it is
