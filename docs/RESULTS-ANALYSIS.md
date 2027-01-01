@@ -329,6 +329,20 @@ exceedance 5.1 %→5.1 %, hedge delay ≈ 414 ms, inside the slow mode), where t
 **gap-aware delay does cut it** (→ 0.0 % at budget ≥ 0.10). That is exploratory, not a
 verdict, and awaits a pre-registered Run 3. See INCIDENTS E37.
 
+**Run 3 (`8b142c5`, D28.1 confirmatory, pre-registered BEFORE running) — ACCEPT.**
+A single guarded run on an **unseen seed (90125)**, arms `off | p95 | gap`, budget
+0.10, tails 3 % and 10 %, Redis flushed and the gateway restarted per cell (so E37
+cannot recur), paired per request vs `off` on common CRN nonces, **exact one-sided
+McNemar** (binomial on discordant pairs), **Holm-adjusted** across the three
+hypotheses. At a **10 % tail the gap rule drove exceedance 4.00 % → 0.00 %**
+(discordant 40/0, Holm p = 2.7e-12) while `p95` did nothing (4.00 % → 4.00 %, net
++0.00 pp — the percentile delay sits in the tail); at **3 % gap went 0.90 % → 0.00 %**
+(Holm p = 0.00391) and was non-inferior to `p95` (both 0.00 %). All side constraints
+held (p50 improved, extra-request ≤ budget, errors 0); every locked prediction hit.
+D28.1 is now **Accepted (mechanism validated on a synthetic tail)** — it stays OFF for
+real providers pending a separate real-trace pre-registration. Reproduce:
+`python scripts/hedge_run3_verdict.py evals/results/published/2027-01-02_hedge-run3_8b142c5.jsonl`.
+
 **Caveat — mechanism, not assumption.** The chaos mock injects the tail *and* encodes
 D28's own premise that a warm prefix has no tail (tail fires only on cold/miss
 prefixes). So the sweep validates that the hedging **mechanism** cuts a tail it is

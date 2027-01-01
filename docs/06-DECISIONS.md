@@ -137,7 +137,7 @@ Incidents that tested these decisions are logged in [`INCIDENTS.md`](INCIDENTS.m
 
 **Consequences.** On a bimodal provider the delay tracks the fast mode instead of drifting into the slow one, so the hedge actually fires on the slow mode; the budget still bounds the extra-request rate. On a unimodal provider it is exactly D28. Interacts with the E34 censoring: hedged slow-mode losers are recorded as censored lower bounds at ~the fast edge, which can erode the measured second mode over time (then the rule falls back to the percentile, which by then is also in the fast mode) — acceptable, and the budget caps the rate either way.
 
-**Status.** Proposed and implemented behind the flag, with unit tests (unimodal → percentile; bimodal → fast edge; slow-fraction > budget → hedge rate ≈ budget, never above). **No accept/reject** — that waits on a pre-registered run on an unseen seed, per the exploratory-sweep protocol. Not wired into any default or real-provider path.
+**Status.** **Accepted (mechanism validated on a synthetic tail)** by the pre-registered Run 3 below (`8b142c5`, seed 90125). Implemented behind the flag, with unit tests (unimodal → percentile; bimodal → fast edge; slow-fraction > budget → hedge rate ≈ budget, never above). **Hedging stays OFF for real providers** (D28 quota rule); a real-trace replay (Part C) is a separate, later pre-registration. Not wired into any default or real-provider path.
 
 **Run 3 — confirmatory, pre-registered (committed BEFORE running; predictions locked).**
 
@@ -158,7 +158,14 @@ Incidents that tested these decisions are logged in [`INCIDENTS.md`](INCIDENTS.m
 
 *What ACCEPT changes.* D28.1 status → "Accepted (mechanism validated on a synthetic tail)." Hedging stays **OFF for real providers** (D28 quota rule); a real-trace replay (Part C) is a separate, later pre-registration. Runs 1, 2 and the exploratory grid stay reported exactly as they are.
 
-*Result.* `TBD (flux-bench)` — filled in by Step 3 after the single run.
+*Result (`8b142c5`, seed 90125, one run, all guards passed).* **ACCEPT.** All three hypotheses pass with every side constraint, and every locked prediction hit. Numbers in [18-MEASUREMENTS-LOG](18-MEASUREMENTS-LOG.md) (Run-3 rows); raw rows `evals/results/published/2027-01-02_hedge-run3_8b142c5.jsonl`; verdict reproduced by `python scripts/hedge_run3_verdict.py <rows>`.
+- **H1 (gap > off @10%) PASS** — exceedance 4.00% → **0.00%** (≤ ½·off); paired discordant b/c = 40/0, exact one-sided McNemar p = 9.1e-13, Holm 2.7e-12.
+- **H2 (gap > off @3%) PASS** — 0.90% → **0.00%** (≤ ½·off); b/c = 9/0, exact p = 0.00195, Holm 0.00391.
+- **H3 (gap non-inferior to p95 @3%) PASS** — gap 0.00% ≤ p95 0.00% + 0.5 pp.
+- **Side constraints** (both hedged arms, both tails): p50 regression ≤ 0 (−1 to −2%), extra-request 1.9–4.3% ≤ budget 10%, wasted PROXY ≤ 4.3%, errors 0% — all within bounds.
+- **Predictions hit:** gap ACCEPT at both tails; `p95` at 10% no improvement (4.00% → 4.00%, net +0.00 pp, the percentile delay sits in the tail); `p95` at 3% improves (0.90% → 0.00%).
+
+This is the clean, guarded, pre-registered confirmation that **only the gap-aware delay cuts a 10% synthetic tail** — the exact question D28.1 exists to answer. Runs 1, 2 and the exploratory grid stay reported unchanged.
 
 ---
 ## Measurements log
