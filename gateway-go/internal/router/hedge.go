@@ -79,6 +79,10 @@ type hedger struct {
 	est    map[string]*ttftRing
 	budget *budgetWindow
 	live   int64 // in-flight attempt goroutines (leak assertion in tests)
+
+	statMu     sync.Mutex
+	firedTotal int64
+	cancelLat  *ttftRing // observed loser cancel latencies (reused ring type)
 }
 
 func newHedger(o HedgeOptions) *hedger {
@@ -88,10 +92,74 @@ func newHedger(o HedgeOptions) *hedger {
 	if o.BudgetWindow <= 0 {
 		o.BudgetWindow = 200
 	}
-	return &hedger{opts: o, est: map[string]*ttftRing{}, budget: newBudgetWindow(o.BudgetWindow, o.Budget)}
+	return &hedger{opts: o, est: map[string]*ttftRing{}, budget: newBudgetWindow(o.BudgetWindow, o.Budget), cancelLat: newTTFTRing(1024)}
 }
 
 func (h *hedger) on() bool { return h != nil && h.opts.Enabled }
+
+// recordCancel logs one loser's cancel latency (winner's first event → loser
+// goroutine exit) for the debug/hedge endpoint.
+func (h *hedger) recordCancel(d time.Duration) {
+	if h == nil || h.cancelLat == nil {
+		return
+	}
+	h.statMu.Lock()
+	h.cancelLat.add(d)
+	h.statMu.Unlock()
+}
+
+func (h *hedger) markFired() {
+	if h != nil {
+		atomic.AddInt64(&h.firedTotal, 1)
+	}
+}
+
+// HedgeStats is the D28 hedge telemetry exposed at GET /debug/hedge (gated by
+// FLUX_DEBUG_TIMING). Durations are milliseconds.
+type HedgeStats struct {
+	Enabled       bool               `json:"enabled"`
+	FiredTotal    int64              `json:"fired_total"`
+	CancelSamples int                `json:"cancel_samples"`
+	CancelP50Ms   float64            `json:"cancel_p50_ms"`
+	CancelP99Ms   float64            `json:"cancel_p99_ms"`
+	Keys          map[string]KeyStat `json:"keys"` // per (provider|warm) estimator state
+}
+
+// KeyStat is one estimator key's sample count and the delay percentiles the
+// router would pick from it (p95 for cold, p99 for warm).
+type KeyStat struct {
+	Count int     `json:"count"`
+	P95Ms float64 `json:"p95_ms"`
+	P99Ms float64 `json:"p99_ms"`
+}
+
+// HedgeStats returns a snapshot of hedge telemetry (safe to call concurrently).
+func (r *Router) HedgeStats() HedgeStats {
+	h := r.hedge
+	s := HedgeStats{Enabled: h.on()}
+	if !h.on() {
+		return s
+	}
+	s.FiredTotal = atomic.LoadInt64(&h.firedTotal)
+	h.statMu.Lock()
+	if h.cancelLat != nil {
+		s.CancelSamples = h.cancelLat.count
+		s.CancelP50Ms = float64(h.cancelLat.percentile(50).Microseconds()) / 1000.0
+		s.CancelP99Ms = float64(h.cancelLat.percentile(99).Microseconds()) / 1000.0
+	}
+	h.statMu.Unlock()
+	s.Keys = map[string]KeyStat{}
+	h.mu.Lock()
+	for k, ring := range h.est {
+		s.Keys[k] = KeyStat{
+			Count: ring.count,
+			P95Ms: float64(ring.percentile(95).Microseconds()) / 1000.0,
+			P99Ms: float64(ring.percentile(99).Microseconds()) / 1000.0,
+		}
+	}
+	h.mu.Unlock()
+	return s
+}
 
 func (h *hedger) warm(ctx context.Context, plan HedgePlan, primary string) bool {
 	return h.opts.Oracle != nil && plan.PrefixHash != "" && h.opts.Oracle.Warm(ctx, plan.PrefixHash, primary)
@@ -343,9 +411,18 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 		return nil, Result{Failover: len(attempts), Attempts: join(attempts)}, ErrAllProvidersFailed
 	}
 
-	plan := hedgePlanFrom(ctx)
-	warm := h.warm(ctx, plan, primary.name)
-	delay, canHedge := h.delay(hedgeKey(primary.name, warm), warm)
+	// Launch the primary FIRST (E32). The warmth lookup is a Redis read (~1 ms)
+	// that only decides the hedge TIMER, never whether the primary starts, so it
+	// runs in a goroutine and never gates the primary's return: if the primary
+	// produces its first byte before warmth resolves, we return immediately and
+	// the hedge simply never arms. (In the pilot this read ran synchronously
+	// before launch and put its latency on every hedged route's p50.)
+	t0 := time.Now()
+	launch(primary)
+	pending := 1
+
+	// hasSecond is read here in the main goroutine, before the timer can fire, so
+	// the warmth goroutine below never races nextAllowed()'s cursor writes.
 	hasSecond := false
 	for j := cursor; j < len(r.candidates); j++ {
 		if r.candidates[j].Breaker.Snapshot().State != "open" { // non-consuming peek
@@ -353,25 +430,46 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 			break
 		}
 	}
-	// skip-when-warm arm: a warm prefix is already cache-fast, so don't spend a
-	// hedge on it at all (D28 rejected-alternative made a togglable arm).
-	hedgeOn := canHedge && hasSecond && !(warm && h.opts.SkipWarm)
 
-	launch(primary)
-	pending := 1
-
-	var timerC <-chan time.Time
-	if hedgeOn {
-		t := time.NewTimer(delay)
-		defer t.Stop()
-		timerC = t.C
-	} else if h.budget != nil {
-		h.budget.record(false) // this route did not hedge
+	type hedgeDecision struct {
+		delay time.Duration
+		warm  bool
+		on    bool
 	}
+	decisionCh := make(chan hedgeDecision, 1)
+	go func() {
+		plan := hedgePlanFrom(ctx)
+		warm := h.warm(ctx, plan, primary.name)
+		delay, canHedge := h.delay(hedgeKey(primary.name, warm), warm)
+		// skip-when-warm arm: a warm prefix is already cache-fast, so don't spend a
+		// hedge on it at all (D28 rejected-alternative made a togglable arm).
+		on := canHedge && hasSecond && !(warm && h.opts.SkipWarm)
+		decisionCh <- hedgeDecision{delay: delay, warm: warm, on: on}
+	}()
 
-	fired := false
-	suppress := ""
-	decided := !hedgeOn // whether the hedge decision has been made/emitted
+	var (
+		timerC        <-chan time.Time
+		timer         *time.Timer
+		delay         time.Duration
+		warm          bool
+		fired         bool
+		decided       bool // hedge decision finalized: timer armed, or hedging ruled out
+		suppress      string
+		eligible      bool // decision was "on": a timer was armed for this route
+		budgetCharged bool // this route has recorded its budget outcome
+	)
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		// If the route was hedge-eligible but the timer never fired (the primary
+		// won or failed over first), it still counts against the budget DENOMINATOR
+		// as a non-hedge — otherwise only timer-reaching routes record, the window
+		// fills with hedges, and the budget wedges shut after `limit` fires.
+		if eligible && !budgetCharged && h.budget != nil {
+			h.budget.record(false)
+		}
+	}()
 
 	// 429 aggregation across every real attempt (mirrors the sequential tail).
 	attempted, rateLimited := 0, 0
@@ -380,8 +478,30 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 
 	for pending > 0 {
 		select {
+		case d := <-decisionCh:
+			decisionCh = nil // consume once
+			delay, warm = d.delay, d.warm
+			if d.on {
+				eligible = true
+				// Fire at t0+delay; the warmth read already spent some of that, so
+				// arm for the remaining time (clamped to 0).
+				remaining := delay - time.Since(t0)
+				if remaining < 0 {
+					remaining = 0
+				}
+				timer = time.NewTimer(remaining)
+				timerC = timer.C
+			} else {
+				if h.budget != nil {
+					h.budget.record(false) // eligible route that did not hedge
+				}
+				decided = true
+				emitHedgeSpan(ctx, false, "", delay, warm)
+			}
+
 		case <-timerC:
 			timerC = nil // fire once
+			budgetCharged = true
 			if !h.budget.allow() {
 				h.budget.record(false)
 				suppress = "budget"
@@ -393,6 +513,7 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 				launch(tgt)
 				pending++
 				fired = true
+				h.markFired()
 			}
 			decided = true
 			emitHedgeSpan(ctx, fired, suppress, delay, warm)
@@ -402,14 +523,14 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 			consumed++
 			if res.err != nil {
 				if ctx.Err() != nil { // client went away
-					reap(started, nil, out, pending)
+					r.reapLosers(started, nil, out, pending)
 					return nil, Result{Failover: len(attempts), Attempts: join(attempts), Hedged: fired}, ctx.Err()
 				}
 				attempted++
 				if !isBreakerFailure(res.err) { // 4xx request fault: hard reject, no failover
 					attempts = append(attempts, res.cand.name+":rejected")
 					spanOutcome(ctx, res.cand.name, "rejected")
-					reap(started, nil, out, pending)
+					r.reapLosers(started, nil, out, pending)
 					return nil, Result{Failover: len(attempts), Attempts: join(attempts), Hedged: fired}, res.err
 				}
 				outcome := outcomeFor(res.err)
@@ -440,7 +561,7 @@ func (r *Router) routeHedged(ctx context.Context, req *canonical.Request) (provi
 				emitHedgeSpan(ctx, fired, suppress, delay, warm)
 			}
 			winnerCancel := cancelFor(started, res.cand)
-			go reap(started, res.cand, out, pending) // cancel + drain losers, measure cancel latency
+			go r.reapLosers(started, res.cand, out, pending) // cancel + drain losers, measure cancel latency
 			ps := &peekStream{inner: res.es, cancel: winnerCancel, eof: res.eof, buf: res.buf}
 			return ps, Result{Provider: res.cand.name, Failover: len(attempts) - 1, Attempts: join(attempts), Hedged: fired}, nil
 		}
@@ -466,11 +587,12 @@ func cancelFor(started []startedAttempt, cand *Candidate) context.CancelFunc {
 	return func() {}
 }
 
-// reap cancels every started attempt except the winner, then drains the
+// reapLosers cancels every started attempt except the winner, then drains the
 // remaining in-flight results (they arrive once their context is cancelled) so
-// no goroutine or stream leaks, recording the worst cancel latency on a span.
-// `remaining` is the number of results not yet consumed by the caller.
-func reap(started []startedAttempt, winner *Candidate, out <-chan attemptResult, remaining int) {
+// no goroutine or stream leaks, recording each loser's cancel latency on the
+// hedger and the worst on a span. `remaining` is the number of results not yet
+// consumed by the caller.
+func (r *Router) reapLosers(started []startedAttempt, winner *Candidate, out <-chan attemptResult, remaining int) {
 	cancelAt := time.Now()
 	for _, s := range started {
 		if s.cand != winner {
@@ -480,7 +602,9 @@ func reap(started []startedAttempt, winner *Candidate, out <-chan attemptResult,
 	var worst time.Duration
 	for i := 0; i < remaining; i++ {
 		res := <-out
-		if d := time.Since(cancelAt); d > worst {
+		d := time.Since(cancelAt)
+		r.hedge.recordCancel(d)
+		if d > worst {
 			worst = d
 		}
 		if res.es != nil { // a loser that had also produced a stream

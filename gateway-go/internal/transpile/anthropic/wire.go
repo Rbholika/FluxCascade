@@ -17,16 +17,16 @@ import "encoding/json"
 
 // Request is the subset of POST /v1/messages we send and accept.
 type Request struct {
-	Model       string          `json:"model"`
-	System      string          `json:"system,omitempty"`
-	Messages    []Message       `json:"messages"`
-	Tools       []Tool          `json:"tools,omitempty"`
-	ToolChoice  json.RawMessage `json:"tool_choice,omitempty"`
-	MaxTokens   int             `json:"max_tokens"` // required by the API
+	Model      string          `json:"model"`
+	System     string          `json:"system,omitempty"`
+	Messages   []Message       `json:"messages"`
+	Tools      []Tool          `json:"tools,omitempty"`
+	ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
+	MaxTokens  int             `json:"max_tokens"` // required by the API
 	// Sampling temperature, carried through unchanged. VERIFY V8 (request body
 	// `temperature`): https://docs.claude.com/en/api/messages
-	Temperature *float64        `json:"temperature,omitempty"`
-	Stream      bool            `json:"stream,omitempty"`
+	Temperature *float64 `json:"temperature,omitempty"`
+	Stream      bool     `json:"stream,omitempty"`
 }
 
 // Message is one turn; role is "user" or "assistant", content is a block array.

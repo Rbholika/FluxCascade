@@ -45,7 +45,8 @@ venv: ## Create the shared .venv and install both packages + dev tools
 	$(VENV_PY) -m pip install --upgrade pip
 	$(VENV_PY) -m pip install -e retrieval-py -e evals -r requirements-dev.txt
 
-lint: ## Static checks: go vet + ruff + README number-check (from the venv)
+lint: ## Static checks: gofmt + go vet + ruff + README number-check (from the venv)
+	cd gateway-go && test -z "$$(gofmt -l .)" || { echo "gofmt: these files need formatting (run 'make fmt'):"; gofmt -l .; exit 1; }
 	cd gateway-go && go vet ./...
 	$(VENV_PY) -m ruff check retrieval-py evals scripts
 	$(VENV_PY) scripts/check_numbers.py

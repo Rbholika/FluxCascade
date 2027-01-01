@@ -107,6 +107,33 @@ func TestTailTTFTZeroFractionNoDelay(t *testing.T) {
 	}
 }
 
+func TestCacheAwareTailOnlyOnMiss(t *testing.T) {
+	// PTTFTTail=1 => every active call would tail; CacheAware restricts that to a
+	// cache MISS. A warm prefix (System seen before) is a hit and pays no tail.
+	c := New(&fakeProvider{}, Profile{PTTFTTail: 1, TailTTFTMs: 10_000, CacheAware: true}, 1)
+	cold := &canonical.Request{System: "unique-cold-prefix"}
+	warm := &canonical.Request{System: "repeated-warm-prefix"}
+
+	// First warm call is a miss (records the prefix) — would tail; use a cancelled
+	// ctx so we don't actually sleep, and confirm the tail path is taken.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Stream(cctx, warm); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first warm (miss) should hit the tail delay; got %v", err)
+	}
+	if _, err := c.Stream(cctx, cold); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cold (miss) should hit the tail delay; got %v", err)
+	}
+	// Second warm call is a HIT => no tail => opens promptly even with a live ctx.
+	start := time.Now()
+	if _, err := c.Stream(context.Background(), warm); err != nil {
+		t.Fatalf("warm hit stream: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("warm cache hit still paid the tail")
+	}
+}
+
 func TestMidstreamCut(t *testing.T) {
 	c := New(&fakeProvider{}, Profile{PMidstreamCut: 1}, 1)
 	es, err := c.Stream(context.Background(), &canonical.Request{})

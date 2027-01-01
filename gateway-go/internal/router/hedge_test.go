@@ -66,6 +66,18 @@ type fakeOracle struct{ warm bool }
 
 func (o fakeOracle) Warm(context.Context, string, string) bool { return o.warm }
 
+// slowOracle simulates a slow warmth backend (e.g. Redis): the lookup must not
+// sit on the critical path of a fast primary (E32).
+type slowOracle struct {
+	delay time.Duration
+	warm  bool
+}
+
+func (o slowOracle) Warm(context.Context, string, string) bool {
+	time.Sleep(o.delay)
+	return o.warm
+}
+
 // waitLiveZero fails if in-flight hedge attempt goroutines don't drain to zero.
 func waitLiveZero(t *testing.T, r *Router) {
 	t.Helper()
@@ -156,6 +168,37 @@ func TestHedgeNotFiredWhenPrimaryFast(t *testing.T) {
 	es.Close()
 	if res.Hedged {
 		t.Errorf("Hedged = true, want false (primary was fast)")
+	}
+	if backup.opens() != 0 {
+		t.Errorf("backup opened %d times, want 0", backup.opens())
+	}
+	waitLiveZero(t, r)
+}
+
+// A slow warmth lookup must NOT delay a fast primary's first byte (E32): warmth
+// is resolved concurrently and only arms the hedge timer.
+func TestHedgeWarmthDoesNotBlockFastPrimary(t *testing.T) {
+	primary := &delayProvider{name: "primary", evs: []canonical.Event{text("quick")}}
+	backup := &delayProvider{name: "backup", evs: []canonical.Event{text("unused")}}
+	r := NewWithOptions(Options{Hedge: hedgeOpts(HedgeOptions{
+		StaticDelay: 10 * time.Millisecond,
+		Oracle:      slowOracle{delay: 300 * time.Millisecond}, // a slow Redis
+	})}, primary, backup)
+
+	ctx := WithHedgePlan(context.Background(), HedgePlan{PrefixHash: "deadbeef"})
+	start := time.Now()
+	es, res, err := r.Route(ctx, &canonical.Request{})
+	if err != nil {
+		t.Fatalf("route: %v", err)
+	}
+	elapsed := time.Since(start)
+	drain(t, es)
+	es.Close()
+	if elapsed > 150*time.Millisecond {
+		t.Errorf("route took %v; the 300ms warmth lookup was on the critical path", elapsed)
+	}
+	if res.Hedged {
+		t.Errorf("Hedged = true, want false (fast primary)")
 	}
 	if backup.opens() != 0 {
 		t.Errorf("backup opened %d times, want 0", backup.opens())

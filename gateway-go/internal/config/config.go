@@ -44,6 +44,8 @@ type ChaosProfile struct {
 	Window        int
 	PTTFTTail     float64 // fraction of calls that get the synthetic TTFT tail (D28 sweep)
 	TailTTFTMs    int     // extra TTFT added on a tail call
+	JitterTTFTMs  int     // uniform random base-TTFT jitter in [0, JitterTTFTMs) (D28 sweep)
+	CacheAware    bool    // tail fires only on a cache-miss (cold prefix) (D28 sweep)
 }
 
 // Config is the fully-validated gateway configuration.
@@ -514,6 +516,14 @@ func parseChaos(s string) (map[string]ChaosProfile, error) {
 					return nil, fmt.Errorf("%s.tail_ttft_ms: want a non-negative integer, got %q", name, v)
 				}
 				p.TailTTFTMs = n
+			case "jitter_ttft_ms":
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("%s.jitter_ttft_ms: want a non-negative integer, got %q", name, v)
+				}
+				p.JitterTTFTMs = n
+			case "cache_aware":
+				p.CacheAware = v == "true" || v == "1"
 			default:
 				return nil, fmt.Errorf("%s: unknown field %q", name, k)
 			}

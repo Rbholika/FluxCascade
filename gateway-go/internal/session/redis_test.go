@@ -115,3 +115,20 @@ func TestRedisServedByRoundTripAndExpiry(t *testing.T) {
 		t.Fatalf("empty-prefix record should be a no-op, got %v", err)
 	}
 }
+
+// BenchmarkServedBy measures the warmth lookup latency. This is the call that
+// (in the D28 pilot) ran synchronously BEFORE launch(primary) on every hedged
+// route, so its per-call cost landed on the critical-path p50 (INCIDENTS E32).
+func BenchmarkServedBy(b *testing.B) {
+	s := NewRedisStore(addr(), time.Minute, time.Minute)
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.Ping(ctx); err != nil {
+		b.Skipf("no Redis at %s: %v", addr(), err)
+	}
+	_ = s.RecordServe(ctx, "benchprefix", "primary", time.Minute)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = s.ServedBy(ctx, "benchprefix")
+	}
+}

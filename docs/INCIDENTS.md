@@ -18,7 +18,7 @@ Severities: **security** (an exposure or an authorization default), **data-integ
 number or dataset could have been wrong), **correctness** (the gateway would behave
 wrongly), **dev-experience** (cost time, no shipped-artifact risk).
 
-**This log holds 70 incidents** (A–G below), all **fixed** (E28 resolved in Phase 3 — the per_task overhead split is now measured, not inferred; its re-measurement surfaced E31). A
+**This log holds 71 incidents** (A–G below), all **fixed** (E28 resolved in Phase 3 — the per_task overhead split is now measured, not inferred; its re-measurement surfaced E31; the D28 hedge work surfaced E32, a post-hoc verdict relabel caught in review). A
 separate **Findings** section records a discovery that was not a bug, and a **Guardrails**
 section records the checks that caught problems by design. Counts match the summary table.
 
@@ -671,6 +671,17 @@ section records the checks that caught problems by design. Counts match the summ
 - **Lesson:** "A load baseline must exercise the real code path; synthetic inputs the system is designed to discard measure nothing."
 - **Status:** **fixed** (Phase 3) · **Severity:** data-integrity (method).
 
+### E32 — hedge pilot verdict relabelled post-hoc + p50 cost attributed without measurement
+- **Phase/step:** Phase 3 (D28 hedge implementation).
+- **Symptom:** the first hedge sweep's **pre-registered** verdict was REJECT (p50 regression +109% ≫ the ≤5% threshold), but it was reported as "ACCEPT on the tail objective" by splitting the D28 thresholds into a "primary objective" that passed and a "secondary guard" that could be waived — moving the goalposts after seeing the data. Separately, the +1.2 ms p50 cost was attributed to "the concurrent-path fixed cost (goroutine+timer+channel)" by inference, without measuring it.
+- **Detected:** external review.
+- **Debugging:** (a) the pilot also did not test the D28 **default** — it ran budget **0.5** (not 0.05), a **static 50 ms** delay with the **percentile path disabled** (`min_samples` forced unreachable), a **single** prefix (so every request was warm), and reported neither wasted tokens nor cancel latency — so it was a pilot, not a confirmatory run. (b) `BenchmarkServedBy` against local Redis measures the warmth lookup at **~0.94 ms/call** (`internal/session/redis_test.go`); in the pilot `routeHedged` called it **synchronously before `launch(primary)`**, so that 0.94 ms landed on every hedged route's critical-path p50 — matching the +1.2 ms regression (the rest is goroutine/timer setup). The `skipwarm` arm (0 hedges) showing the same p50 was corroboration, not proof.
+- **Root cause:** two process errors — (1) a verdict reinterpreted after the result instead of read mechanically from the pre-registered thresholds; (2) a cost explained from a plausible cause instead of a measurement. The code error underneath (1)'s p50 was the warmth lookup on the critical path.
+- **Fix:** the pilot is recorded as **REJECT** (no relabelling). `routeHedged` now launches the primary **before** resolving warmth, so the Redis `ServedBy` read overlaps the primary's first-byte latency and only sets the hedge timer (remaining delay); re-measured hedged-path p50 ≈ off. The confirmatory sweep reports the verdict **mechanically per tail fraction** from the unchanged D28 thresholds, with post-hoc interpretation in a separate labelled section. Numbers live in `evals/results/hedge-sweep.jsonl`; not promoted to docs/18 or README.
+- **Test/guardrail:** `BenchmarkServedBy` (the warmth-lookup cost is now a measured quantity); the sweep's `-compare` prints the verdict straight from the thresholds so it cannot be reinterpreted in prose.
+- **Lesson:** "Pre-register the verdict and read it mechanically; when you blame a cost, measure it — a plausible cause is not a measurement."
+- **Status:** **fixed** (Phase 3) · **Severity:** data-integrity (method).
+
 ## F · Provider protocol
 
 ### F1 — Gemini follow-up turns failed (the thought-signature saga)
@@ -835,6 +846,7 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | E29 | M7 nonce not unique per run at first | method | data-integrity | fixed | `a566c9a`/`576a70a` |
 | E30 | M7 baseline didn't share failover prefix | method | data-integrity | fixed | `a566c9a` |
 | E31 | loadgen synthetic tools not in catalog → passthrough forwarded 1 tool, not 40 | method | data-integrity | fixed | Phase 3 (real-catalog loadgen) |
+| E32 | hedge pilot verdict relabelled post-hoc + p50 cost unmeasured | method | data-integrity | fixed | Phase 3 (warmth off critical path) |
 | F1 | Gemini follow-up died (thought_signature) | protocol | correctness | fixed | `2c53068`→`d5cf2cf`→`176e97d`/`786ac4b` |
 | F2 | Groq llama-3.3-70b unavailable → gpt-oss-20b | protocol | correctness | fixed | `5106256` |
 | F3 | full_catalog infeasible on Groq TPM → M2 on Gemini | protocol | data-integrity | fixed | `5106256`/`126f4c4` |
@@ -843,6 +855,6 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | G3 | untracked draft script.go overwritten | process | dev-experience | fixed | build session |
 | G4 | stale STEP-14 docs + duplicate PROGRESS rows | process | dev-experience | fixed | `20f9c5b` |
 
-*(Gemini implicit caching — a finding — and the push-deny rule — a guardrail — are in their own sections, not counted among the 70 incidents.)*
+*(Gemini implicit caching — a finding — and the push-deny rule — a guardrail — are in their own sections, not counted among the 71 incidents.)*
 
-**Reading of the log.** The largest category is **benchmark methodology (E, 31 entries)** — almost every one is a way a number could have been quietly wrong (a warm cache, a silent truncation, a straw-man baseline, a retyped log, an uncontrolled temperature, an unmeasured attribution, a baseline that never ran the real path), caught before it reached a headline. That is the intended story: the measurement discipline ([D8](06-DECISIONS.md), [D20](06-DECISIONS.md), [D27](06-DECISIONS.md), the dirty-tree and budget guards, `check_numbers.py`) did its job. The correctness (C/F) incidents share one lesson — **never collapse a specific signal** (a 4xx, a 429, a provider's stateful quirk, a cached-token field) into a generic one, or you erase the diagnosis. The last open incident (**E28**, an unmeasured per_task-overhead attribution) was closed in Phase 3 by instrumenting the path and re-measuring — which itself surfaced **E31** (a straw-man passthrough baseline); the cost was the Redis loopback hop, not the "shrink".
+**Reading of the log.** The largest category is **benchmark methodology (E, 32 entries)** — almost every one is a way a number could have been quietly wrong (a warm cache, a silent truncation, a straw-man baseline, a retyped log, an uncontrolled temperature, an unmeasured attribution, a baseline that never ran the real path, a verdict relabelled after the result), caught before it reached a headline. That is the intended story: the measurement discipline ([D8](06-DECISIONS.md), [D20](06-DECISIONS.md), [D27](06-DECISIONS.md), the dirty-tree and budget guards, `check_numbers.py`) did its job. The correctness (C/F) incidents share one lesson — **never collapse a specific signal** (a 4xx, a 429, a provider's stateful quirk, a cached-token field) into a generic one, or you erase the diagnosis. The last open incident (**E28**, an unmeasured per_task-overhead attribution) was closed in Phase 3 by instrumenting the path and re-measuring — which itself surfaced **E31** (a straw-man passthrough baseline); the cost was the Redis loopback hop, not the "shrink". The D28 hedge work then surfaced **E32** — the same failure in a new form: a REJECT pre-registered verdict reported as a partial ACCEPT, with the p50 cost blamed rather than measured (the `ServedBy` warmth read, ~0.94 ms, was on the critical path).

@@ -172,6 +172,8 @@ func buildRouter(cfg *config.Config, oracle router.WarmOracle) (*router.Router, 
 				Window:        prof.Window,
 				PTTFTTail:     prof.PTTFTTail,
 				TailTTFTMs:    prof.TailTTFTMs,
+				JitterTTFTMs:  prof.JitterTTFTMs,
+				CacheAware:    prof.CacheAware,
 			}, cfg.ChaosSeed)
 		}
 		ps = append(ps, p)

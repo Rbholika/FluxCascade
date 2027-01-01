@@ -115,11 +115,20 @@ func (s *Server) routes() {
 	if s.rtr != nil && s.cfg != nil && s.cfg.Debug {
 		s.mux.HandleFunc("GET /debug/breakers", s.handleDebugBreakers)
 	}
+	// Hedge telemetry (D28), opt-in via FLUX_DEBUG_TIMING — fired count + cancel
+	// latency percentiles, consumed by the hedge-sweep driver.
+	if s.rtr != nil && s.cfg != nil && s.cfg.DebugTiming {
+		s.mux.HandleFunc("GET /debug/hedge", s.handleDebugHedge)
+	}
 }
 
 // handleDebugBreakers reports each provider's breaker state (GET /debug/breakers).
 func (s *Server) handleDebugBreakers(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.rtr.Snapshots())
+}
+
+func (s *Server) handleDebugHedge(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.rtr.HedgeStats())
 }
 
 // chain applies middleware outermost-first. Execution order per request:

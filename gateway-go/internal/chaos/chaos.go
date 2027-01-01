@@ -8,6 +8,7 @@ package chaos
 
 import (
 	"context"
+	"hash/fnv"
 	"math/rand"
 	"sync"
 	"time"
@@ -33,6 +34,19 @@ type Profile struct {
 	// synthetic and labelled as such in sweep output.
 	PTTFTTail  float64
 	TailTTFTMs int
+
+	// JitterTTFTMs (D28 hedge-sweep): add a uniform random delay in [0, JitterTTFTMs)
+	// to every active call, so the base TTFT is a spread rather than a constant and
+	// percentiles are meaningful. Synthetic, like the tail.
+	JitterTTFTMs int
+
+	// CacheAware (D28 hedge-sweep) models a provider prompt cache: the TTFT tail
+	// fires only on a cache MISS (a prefix this decorator has not seen recently).
+	// A warm prefix (seen before) is a hit and pays no tail — the faithful reason a
+	// warm request is fast, so the warm→p99 delay has something to be right about.
+	// Keyed on the stable prefix (System + tool names), matching the gateway's
+	// Redis warmth oracle. Off → the tail fires regardless of warmth.
+	CacheAware bool
 }
 
 // Provider wraps an inner Provider and injects faults per a Profile. A seeded
@@ -45,11 +59,17 @@ type Provider struct {
 	mu    sync.Mutex
 	rng   *rand.Rand
 	calls int
+
+	cache *prefixCache // non-nil only when CacheAware
 }
 
 // New wraps inner with the given profile and seed.
 func New(inner provider.Provider, prof Profile, seed int64) *Provider {
-	return &Provider{inner: inner, prof: prof, rng: rand.New(rand.NewSource(seed))}
+	p := &Provider{inner: inner, prof: prof, rng: rand.New(rand.NewSource(seed))}
+	if prof.CacheAware {
+		p.cache = newPrefixCache(4096)
+	}
+	return p
 }
 
 func (p *Provider) Name() string               { return p.inner.Name() }
@@ -60,7 +80,7 @@ func (p *Provider) Wire() canonical.WireFormat { return p.inner.Wire() }
 // injected by wrapping the stream so it errors after the first event — which is
 // exactly the "no failover after the first byte" case the router must handle.
 func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider.EventStream, error) {
-	active, r429, cut, tail := p.roll()
+	active, r429, cut, tail, jitterMs := p.roll()
 
 	if active && r429 {
 		// Same error type as a real 429, so the breaker counts it identically.
@@ -69,8 +89,14 @@ func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider
 
 	// Extra TTFT delay before opening the upstream, respecting cancellation —
 	// this is what trips the router's TTFT SLA and forces a failover. The tail
-	// component fires on only a fraction of calls (D28 hedge-sweep).
-	delayMs := p.prof.ExtraTTFTMs
+	// component fires on only a fraction of calls, and jitter spreads the base
+	// (D28 hedge-sweep).
+	// Cache-aware: record every active prefix and learn whether it is warm. The
+	// tail fires only on a cache MISS (cold prefix); a warm prefix pays no tail.
+	if active && p.cache != nil && p.cache.hitAndRecord(prefixFingerprint(req)) {
+		tail = false
+	}
+	delayMs := p.prof.ExtraTTFTMs + jitterMs
 	if active && tail {
 		delayMs += p.prof.TailTTFTMs
 	}
@@ -94,19 +120,24 @@ func (p *Provider) Stream(ctx context.Context, req *canonical.Request) (provider
 
 // roll advances the deterministic RNG once per call and decides which faults
 // fire. It holds the lock so concurrent calls see a well-defined sequence.
-func (p *Provider) roll() (active, inject429, injectCut, injectTail bool) {
+func (p *Provider) roll() (active, inject429, injectCut, injectTail bool, jitterMs int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls++
 	if p.prof.Window > 0 && p.calls > p.prof.Window {
-		return false, false, false, false
+		return false, false, false, false, 0
 	}
 	// Always draw every die so the RNG stream doesn't depend on short-circuiting.
-	// The tail draw is appended LAST so existing 429/cut sequences are unchanged.
+	// The tail and jitter draws are appended LAST so existing 429/cut sequences
+	// (which only read d429/dcut) are unchanged.
 	d429 := p.rng.Float64()
 	dcut := p.rng.Float64()
 	dtail := p.rng.Float64()
-	return true, d429 < p.prof.P429, dcut < p.prof.PMidstreamCut, dtail < p.prof.PTTFTTail
+	djitter := p.rng.Float64()
+	if p.prof.JitterTTFTMs > 0 {
+		jitterMs = int(djitter * float64(p.prof.JitterTTFTMs))
+	}
+	return true, d429 < p.prof.P429, dcut < p.prof.PMidstreamCut, dtail < p.prof.PTTFTTail, jitterMs
 }
 
 // cutStream forwards the first event, then returns an upstream error — a
@@ -128,3 +159,48 @@ func (s *cutStream) Next(ctx context.Context) (canonical.Event, error) {
 }
 
 func (s *cutStream) Close() error { return s.inner.Close() }
+
+// prefixFingerprint hashes the stable prefix (System + tool names) of a request,
+// the same thing the gateway's prompt cache / warmth oracle keys on. The
+// volatile user message is deliberately excluded, so repeating a system+tools
+// prefix is a cache hit even as the user turn changes.
+func prefixFingerprint(req *canonical.Request) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(req.System))
+	for _, t := range req.Tools {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(t.Name))
+	}
+	return h.Sum64()
+}
+
+// prefixCache is a bounded recent-prefix set modelling a provider prompt cache:
+// the last `size` distinct prefixes count as warm. Not a real LRU — a ring that
+// evicts the oldest insert — which is enough for the hedge sweep.
+type prefixCache struct {
+	mu   sync.Mutex
+	seen map[uint64]struct{}
+	ring []uint64
+	idx  int
+	size int
+}
+
+func newPrefixCache(size int) *prefixCache {
+	return &prefixCache{seen: make(map[uint64]struct{}, size), ring: make([]uint64, size), size: size}
+}
+
+// hitAndRecord reports whether fp was already warm, then records it.
+func (c *prefixCache) hitAndRecord(fp uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, hit := c.seen[fp]
+	if !hit {
+		if old := c.ring[c.idx]; old != 0 {
+			delete(c.seen, old)
+		}
+		c.ring[c.idx] = fp
+		c.idx = (c.idx + 1) % c.size
+		c.seen[fp] = struct{}{}
+	}
+	return hit
+}

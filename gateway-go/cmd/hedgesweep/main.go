@@ -1,18 +1,20 @@
 // Command hedgesweep is the D28 hedge A/B driver. It fires a fixed request rate
-// at one gateway "arm" (a gateway configured off | hedge | skip-when-warm),
-// measures client-observed TTFT (time to first streamed byte), and records the
-// raw samples plus the hedge rate (from X-Flux-Hedged) to a JSONL file. In
-// -compare mode it reads those rows and prints the arms table plus an
-// accept/reject verdict against the D28 pre-registered thresholds.
+// at one gateway "arm" (a gateway configured off | default | skip-when-warm |
+// static), measures client-observed TTFT (time to first streamed byte), and
+// records the raw samples plus the hedge rate (X-Flux-Hedged) and cancel-latency
+// percentiles (GET /debug/hedge) to a JSONL file. In -compare mode it groups by
+// tail fraction and prints, per fraction, the arms table and a verdict read
+// MECHANICALLY from the D28 pre-registered thresholds — no reinterpretation.
 //
-// The latency tail is synthetic (the gateway's chaos decorator injects it, see
-// FLUX_CHAOS p_ttft_tail/tail_ttft_ms); every report labels it as such. $0 /
-// mock-only (CLAUDE.md): no real provider is ever hit here.
+// The latency tail + base jitter are synthetic (the gateway's chaos decorator
+// injects them; cache-aware so only cold prefixes tail) and every report labels
+// them as such. $0 / mock-only (CLAUDE.md): no real provider is ever hit.
 //
 // Each arm runs as its own gateway process (its own port) sharing one Redis +
-// one mock upstream, so no gateway restart is needed between arms. Arms use
-// distinct request bodies (the arm name is in the prompt) so their prefix-hash
-// warmth never leaks across arms through the shared Redis.
+// one mock upstream, so no gateway restart is needed between arms. Cold requests
+// carry a unique system prompt (fresh prefix_hash → always cold); warm requests
+// share a fixed system prompt (stable prefix_hash → warm after the first serve),
+// and the arm name is in the prompt so warmth never leaks across arms.
 package main
 
 import (
@@ -31,28 +33,38 @@ import (
 )
 
 type armResult struct {
-	Arm        string         `json:"arm"`
-	N          int            `json:"n"`
-	RPS        int            `json:"rps"`
-	P50        float64        `json:"p50_ms"`
-	P95        float64        `json:"p95_ms"`
-	P99        float64        `json:"p99_ms"`
-	HedgedRate float64        `json:"hedged_rate"`
-	Winners    map[string]int `json:"winners"`
-	Errors     int            `json:"errors"`
-	TTFTs      []float64      `json:"ttfts_ms"`
-	TailNote   string         `json:"tail_note"`
-	TS         string         `json:"ts"`
+	Arm         string         `json:"arm"`
+	Tail        float64        `json:"tail_frac"`
+	ColdFrac    float64        `json:"cold_frac"`
+	Budget      float64        `json:"budget"`
+	N           int            `json:"n"`
+	RPS         int            `json:"rps"`
+	P50         float64        `json:"p50_ms"`
+	P95         float64        `json:"p95_ms"`
+	P99         float64        `json:"p99_ms"`
+	HedgedRate  float64        `json:"hedged_rate"` // extra-request rate (also the wasted-input fraction)
+	CancelP50Ms float64        `json:"cancel_p50_ms"`
+	CancelP99Ms float64        `json:"cancel_p99_ms"`
+	FiredTotal  int64          `json:"fired_total"` // cumulative, incl. warmup
+	Winners     map[string]int `json:"winners"`
+	Errors      int            `json:"errors"`
+	TTFTs       []float64      `json:"ttfts_ms"`
+	Note        string         `json:"note"`
+	TS          string         `json:"ts"`
 }
 
 func main() {
 	gw := flag.String("gw", "http://127.0.0.1:8080", "gateway base URL for this arm")
 	key := flag.String("key", "sk-sre", "gateway API key")
-	arm := flag.String("arm", "off", "arm label: off | hedge | skipwarm")
+	arm := flag.String("arm", "off", "arm label: off | default | skipwarm | static")
+	tail := flag.Float64("tail", 0, "tail fraction the gateway is configured with (label, recorded in the row)")
+	coldFrac := flag.Float64("cold-frac", 0.5, "fraction of requests using a unique (cold) prefix; the rest share a warm prefix")
+	budget := flag.Float64("budget", 0.05, "the gateway arm's hedge budget (label, used by -compare for the extra-request check)")
 	n := flag.Int("n", 1000, "requests in the measured window")
-	rps := flag.Int("rps", 50, "target requests per second")
+	warmup := flag.Int("warmup", 600, "warm-up requests (discarded) — must exceed min-samples per prefix class so the percentile path engages")
+	rps := flag.Int("rps", 40, "target requests per second")
 	out := flag.String("out", "../evals/results/hedge-sweep.jsonl", "JSONL results file to append to")
-	compare := flag.String("compare", "", "instead of running, read this JSONL and print the arms table + verdict")
+	compare := flag.String("compare", "", "instead of running, read this JSONL and print the per-tail arms tables + verdicts")
 	flag.Parse()
 
 	if *compare != "" {
@@ -63,7 +75,7 @@ func main() {
 		return
 	}
 
-	res, err := runArm(*gw, *key, *arm, *n, *rps)
+	res, err := runArm(*gw, *key, *arm, *tail, *coldFrac, *budget, *n, *warmup, *rps)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "run:", err)
 		os.Exit(1)
@@ -72,37 +84,38 @@ func main() {
 		fmt.Fprintln(os.Stderr, "write:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("arm=%s n=%d rps=%d  TTFT p50=%.1f p95=%.1f p99=%.1f ms  hedged=%.1f%%  errors=%d  winners=%v\n",
-		res.Arm, res.N, res.RPS, res.P50, res.P95, res.P99, res.HedgedRate*100, res.Errors, res.Winners)
-	fmt.Printf("wrote %s (synthetic tail — %s)\n", *out, res.TailNote)
+	fmt.Printf("arm=%s tail=%.0f%% cold=%.0f%% n=%d  TTFT p50=%.1f p95=%.1f p99=%.1f ms  hedged=%.1f%%  cancel p50/p99=%.2f/%.2f ms  errors=%d  winners=%v\n",
+		res.Arm, res.Tail*100, res.ColdFrac*100, res.N, res.P50, res.P95, res.P99, res.HedgedRate*100, res.CancelP50Ms, res.CancelP99Ms, res.Errors, res.Winners)
+	fmt.Printf("wrote %s (synthetic tail+jitter — %s)\n", *out, res.Note)
 }
 
-func runArm(gw, key, arm string, n, rps int) (armResult, error) {
+func runArm(gw, key, arm string, tail, coldFrac, budget float64, n, warmup, rps int) (armResult, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	url := strings.TrimRight(gw, "/") + "/v1/chat/completions"
-	// Arm-scoped, stable body: same prefix every request (so it warms), distinct
-	// across arms (so warmth never leaks through the shared Redis).
-	body := chatBody(arm)
 	hdr := map[string]string{
 		"Authorization":     "Bearer " + key,
 		"Content-Type":      "application/json",
 		"X-Flux-Session-Id": "sweep-" + arm,
 	}
+	rng := rand.New(rand.NewSource(99))
+	isCold := func() bool { return rng.Float64() < coldFrac }
 
-	// Warm-up: prime the prefix-warmth + connections (discarded).
-	for i := 0; i < 20; i++ {
-		_, _, _, _ = doReq(client, url, hdr, body)
+	// Warm-up (discarded): primes connections, the prefix-warmth records, AND the
+	// per-(provider,warm) TTFT estimator so the percentile path is engaged before
+	// the measured window.
+	for i := 0; i < warmup; i++ {
+		_, _, _, _ = doReq(client, url, hdr, chatBody(arm, isCold(), i))
 	}
 
 	ttfts := make([]float64, 0, n)
 	winners := map[string]int{}
 	hedged, errs := 0, 0
-	interval := time.Second / time.Duration(max(rps, 1))
+	interval := time.Second / time.Duration(maxi(rps, 1))
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for i := 0; i < n; i++ {
 		<-ticker.C
-		ms, h, winner, err := doReq(client, url, hdr, body)
+		ms, h, winner, err := doReq(client, url, hdr, chatBody(arm, isCold(), warmup+i))
 		if err != nil {
 			errs++
 			continue
@@ -121,12 +134,14 @@ func runArm(gw, key, arm string, n, rps int) (armResult, error) {
 	if total > 0 {
 		rate = float64(hedged) / float64(total)
 	}
+	cp50, cp99, fired := hedgeStats(client, gw, key)
 	return armResult{
-		Arm: arm, N: n, RPS: rps,
+		Arm: arm, Tail: tail, ColdFrac: coldFrac, Budget: budget, N: n, RPS: rps,
 		P50: pctl(ttfts, 50), P95: pctl(ttfts, 95), P99: pctl(ttfts, 99),
-		HedgedRate: rate, Winners: winners, Errors: errs, TTFTs: ttfts,
-		TailNote: "latency tail injected by chaos decorator (FLUX_CHAOS), not a real provider",
-		TS:       time.Now().UTC().Format(time.RFC3339),
+		HedgedRate: rate, CancelP50Ms: cp50, CancelP99Ms: cp99, FiredTotal: fired,
+		Winners: winners, Errors: errs, TTFTs: ttfts,
+		Note: "tail+jitter injected by chaos decorator (cache-aware: cold prefixes only), not a real provider",
+		TS:   time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
 
@@ -151,9 +166,8 @@ func doReq(c *http.Client, url string, hdr map[string]string, body []byte) (ms f
 	}
 	hedged = resp.Header.Get("X-Flux-Hedged") == "1"
 	winner = resp.Header.Get("X-Flux-Provider")
-	// TTFT = time until the first body byte is readable.
 	br := bufio.NewReader(resp.Body)
-	if _, err := br.ReadByte(); err != nil {
+	if _, err := br.ReadByte(); err != nil { // first body byte = TTFT
 		return 0, false, "", err
 	}
 	ms = float64(time.Since(start).Microseconds()) / 1000.0
@@ -165,13 +179,43 @@ type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
-// chatBody is a minimal OpenAI chat request. Streaming so TTFT is meaningful.
-func chatBody(arm string) []byte {
+// hedgeStats reads GET /debug/hedge (cancel-latency percentiles + fired count).
+func hedgeStats(c *http.Client, gw, key string) (p50, p99 float64, fired int64) {
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(gw, "/")+"/debug/hedge", nil)
+	if err != nil {
+		return 0, 0, 0
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, 0, 0
+	}
+	defer resp.Body.Close()
+	var s struct {
+		FiredTotal  int64   `json:"fired_total"`
+		CancelP50Ms float64 `json:"cancel_p50_ms"`
+		CancelP99Ms float64 `json:"cancel_p99_ms"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&s) != nil {
+		return 0, 0, 0
+	}
+	return s.CancelP50Ms, s.CancelP99Ms, s.FiredTotal
+}
+
+// chatBody builds a streaming OpenAI chat request. The system prompt is the
+// stable prefix the gateway hashes: unique per request when cold, fixed when
+// warm. The arm name keeps arms' prefixes disjoint.
+func chatBody(arm string, cold bool, nonce int) []byte {
+	sys := "flux hedge sweep arm=" + arm + " warm"
+	if cold {
+		sys = fmt.Sprintf("flux hedge sweep arm=%s cold %d", arm, nonce)
+	}
 	b, _ := json.Marshal(map[string]any{
 		"model":  "flux",
 		"stream": true,
 		"messages": []map[string]string{
-			{"role": "user", "content": "hedge sweep arm=" + arm + " — say hello"},
+			{"role": "system", "content": sys},
+			{"role": "user", "content": "say hello"},
 		},
 	})
 	return b
@@ -181,8 +225,7 @@ func pctl(xs []float64, p float64) float64 {
 	if len(xs) == 0 {
 		return 0
 	}
-	// xs must be sorted. Nearest-rank.
-	rank := int(math.Ceil(p/100.0*float64(len(xs)))) - 1
+	rank := int(math.Ceil(p/100.0*float64(len(xs)))) - 1 // xs sorted; nearest-rank
 	if rank < 0 {
 		rank = 0
 	}
@@ -208,19 +251,24 @@ func appendJSONL(path string, res armResult) error {
 
 // --- compare mode -----------------------------------------------------------
 
-// printCompare reads the JSONL, keeps the LAST row per arm, and prints the arms
-// table plus the D28 accept/reject verdict (p99 ↓≥25% vs off, bootstrap 95% CI
-// lower bound > 0; extra-request rate ≤ budget; p50 regression ≤ 5%).
+// printCompare reads the JSONL, keeps the LAST row per (tail, arm), and prints
+// one arms table + verdict per tail fraction. The verdict is read mechanically
+// from the D28 thresholds.
 func printCompare(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	byArm := map[string]armResult{}
-	order := []string{}
+	type key struct {
+		tail float64
+		arm  string
+	}
+	rows := map[key]armResult{}
+	var tails []float64
+	seenTail := map[float64]bool{}
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 1<<20), 1<<24)
+	sc.Buffer(make([]byte, 0, 1<<20), 1<<26)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -230,46 +278,75 @@ func printCompare(path string) error {
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			return err
 		}
-		if _, seen := byArm[r.Arm]; !seen {
-			order = append(order, r.Arm)
+		rows[key{r.Tail, r.Arm}] = r
+		if !seenTail[r.Tail] {
+			seenTail[r.Tail] = true
+			tails = append(tails, r.Tail)
 		}
-		byArm[r.Arm] = r
 	}
 	if err := sc.Err(); err != nil {
 		return err
 	}
+	sort.Float64s(tails)
 
-	fmt.Println("D28 hedge sweep — arms (synthetic latency tail; mock-only, $0)")
-	fmt.Printf("%-10s %6s %8s %8s %8s %9s %8s\n", "arm", "n", "p50ms", "p95ms", "p99ms", "hedged%", "errors")
-	for _, a := range order {
-		r := byArm[a]
-		fmt.Printf("%-10s %6d %8.1f %8.1f %8.1f %9.1f %8d\n", r.Arm, len(r.TTFTs), r.P50, r.P95, r.P99, r.HedgedRate*100, r.Errors)
-	}
-
-	off, haveOff := byArm["off"]
-	if !haveOff {
-		fmt.Println("\nno 'off' baseline arm present — cannot run the verdict.")
-		return nil
-	}
-	fmt.Println("\nverdict vs off (D28 pre-registered thresholds):")
-	for _, a := range order {
-		if a == "off" {
+	armOrder := []string{"off", "default", "skipwarm", "static"}
+	fmt.Println("D28 hedge confirmatory sweep — synthetic tail+jitter, mock-only, $0")
+	fmt.Println("thresholds (unchanged): p99↓≥25% AND bootstrap-95%-CI-lower>0 AND p50 regression≤5% AND extra-request-rate≤budget AND wasted-input≤10%")
+	for _, tf := range tails {
+		off, haveOff := rows[key{tf, "off"}]
+		fmt.Printf("\n=== tail = %.0f%% ===\n", tf*100)
+		fmt.Printf("%-9s %6s %8s %8s %8s %9s %10s %9s\n", "arm", "n", "p50ms", "p95ms", "p99ms", "hedged%", "cancelp99", "errors")
+		for _, a := range armOrder {
+			r, ok := rows[key{tf, a}]
+			if !ok {
+				continue
+			}
+			fmt.Printf("%-9s %6d %8.1f %8.1f %8.1f %9.1f %10.2f %9d\n", r.Arm, len(r.TTFTs), r.P50, r.P95, r.P99, r.HedgedRate*100, r.CancelP99Ms, r.Errors)
+		}
+		if !haveOff {
+			fmt.Println("(no off baseline for this tail — skipping verdict)")
 			continue
 		}
-		r := byArm[a]
-		p99Drop := (off.P99 - r.P99) / off.P99
-		lo, hi := bootstrapP99DropCI(off.TTFTs, r.TTFTs, 2000)
-		p50Reg := (r.P50 - off.P50) / off.P50
-		accept := p99Drop >= 0.25 && lo > 0 && p50Reg <= 0.05
-		verdict := "REJECT"
-		if accept {
-			verdict = "ACCEPT"
+		for _, a := range armOrder {
+			if a == "off" {
+				continue
+			}
+			r, ok := rows[key{tf, a}]
+			if !ok {
+				continue
+			}
+			printVerdict(off, r)
 		}
-		fmt.Printf("  %-10s p99 drop=%.1f%% (95%% CI [%.1f%%, %.1f%%])  p50 reg=%.1f%%  hedged=%.1f%%  -> %s\n",
-			a, p99Drop*100, lo*100, hi*100, p50Reg*100, r.HedgedRate*100, verdict)
 	}
-	fmt.Println("\nthresholds: p99↓≥25% AND CI-lower>0 AND p50 regression≤5% (extra-request rate is the hedged% column; keep ≤ the configured budget).")
+	fmt.Println("\npost-hoc interpretation (NOT part of the verdict) goes in a separate labelled section of the report.")
 	return nil
+}
+
+func printVerdict(off, r armResult) {
+	p99Drop := (off.P99 - r.P99) / off.P99
+	lo, hi := bootstrapP99DropCI(off.TTFTs, r.TTFTs, 2000)
+	p50Reg := (r.P50 - off.P50) / off.P50
+	wasted := r.HedgedRate // each hedge duplicates the prompt on the cancelled loser
+	cP99 := p99Drop >= 0.25
+	cCI := lo > 0
+	cP50 := p50Reg <= 0.05
+	cBudget := r.HedgedRate <= r.Budget+1e-9
+	cWaste := wasted <= 0.10
+	accept := cP99 && cCI && cP50 && cBudget && cWaste
+	verdict := "REJECT"
+	if accept {
+		verdict = "ACCEPT"
+	}
+	fmt.Printf("  %-9s -> %s\n", r.Arm, verdict)
+	fmt.Printf("      p99 drop=%.1f%% [%s]  CI95=[%.1f%%,%.1f%%] [%s]  p50 reg=%.1f%% [%s]  extra-req=%.1f%% vs budget %.1f%% [%s]  wasted-input=%.1f%% [%s]\n",
+		p99Drop*100, pass(cP99), lo*100, hi*100, pass(cCI), p50Reg*100, pass(cP50), r.HedgedRate*100, r.Budget*100, pass(cBudget), wasted*100, pass(cWaste))
+}
+
+func pass(ok bool) string {
+	if ok {
+		return "PASS"
+	}
+	return "FAIL"
 }
 
 // bootstrapP99DropCI resamples both arms (percentile bootstrap) and returns the
@@ -301,7 +378,7 @@ func resampleP99(xs []float64, rng *rand.Rand) float64 {
 	return pctl(s, 99)
 }
 
-func max(a, b int) int {
+func maxi(a, b int) int {
 	if a > b {
 		return a
 	}
