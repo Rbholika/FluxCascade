@@ -61,6 +61,13 @@
   turns separately as unlimited. This changed the dry-run, not any measured row.
 
 ## Provenance / checks
+- **Ollama log** (`2026-12-31_real-failover-tax_195df47.ollama.log`) is the user's
+  original capture; an earlier model-retyped copy was replaced because it was
+  incomplete (the retype dropped ~62 lines). Names redacted (USER / user@host via
+  sed); no timing or token line touched. Re-pairing the original changed no number:
+  M7 cache component 1157.3 ms, cold 3561.8 / warm 2109.5 ms, warm-up 7016.9 ms all
+  unchanged. The log's own line `llama-server started in 4.53 seconds` is the model
+  load inside that warm-up total.
 - retrieval-py serving the runs = `195df47` (unchanged since `68f6705`;
   `git diff <session-start sha> 195df47 -- retrieval-py/` empty).
 - Three result files moved to `evals/results/published/`; `analyze.py` green;

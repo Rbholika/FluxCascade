@@ -1,9 +1,9 @@
-rbhol@rbholika MINGW64 ~/Downloads/fluxcascade (main)
+user@host MINGW64 ~/Downloads/fluxcascade (main)
 $ taskkill //F //IM "ollama app.exe"; taskkill //F //IM ollama.exe
 OLLAMA_KEEP_ALIVE=10m ollama serve
 ERROR: The process "ollama app.exe" not found.
 ERROR: The process "ollama.exe" not found.
-time=2027-01-01T03:31:22.088+05:30 level=INFO source=routes.go:2373 msg="server config" env="map[CUDA_VISIBLE_DEVICES: GGML_VK_VISIBLE_DEVICES: GPU_DEVICE_ORDINAL: HIP_VISIBLE_DEVICES: HSA_OVERRIDE_GFX_VERSION: HTTPS_PROXY: HTTP_PROXY: LLAMA_ARG_FIT: LLAMA_ARG_FIT_TARGET: NO_PROXY: OLLAMA_CONTEXT_LENGTH:4096 OLLAMA_CREATE_REMOTE:false OLLAMA_DEBUG:INFO OLLAMA_DEBUG_LOG_REQUESTS:false OLLAMA_EDITOR: OLLAMA_FLASH_ATTENTION:false OLLAMA_GO_TEMPLATE:true OLLAMA_GPU_OVERHEAD:0 OLLAMA_HOST:http://127.0.0.1:11434 OLLAMA_IGPU_ENABLE: OLLAMA_KEEP_ALIVE:10m0s OLLAMA_KV_CACHE_TYPE: OLLAMA_LLM_LIBRARY: OLLAMA_LOAD_TIMEOUT:5m0s OLLAMA_MAX_LOADED_MODELS:1 OLLAMA_MAX_QUEUE:512 OLLAMA_MAX_TRANSFER_STREAMS:4 OLLAMA_MODELS:C:\\Users\\rbhol\\.ollama\\models OLLAMA_NOHISTORY:false OLLAMA_NOPRUNE:false OLLAMA_NO_CLOUD:false OLLAMA_NUM_PARALLEL:1 OLLAMA_ORIGINS:[http://localhost https://localhost http://localhost:* https://localhost:* http://127.0.0.1 https://127.0.0.1 http://127.0.0.1:* https://127.0.0.1:* http://0.0.0.0 https://0.0.0.0 http://0.0.0.0:* https://0.0.0.0:* app://* file://* tauri://* vscode-webview://* vscode-file://*] OLLAMA_REMOTES:[ollama.com] OLLAMA_SCHED_SPREAD:false OLLAMA_VULKAN:true ROCR_VISIBLE_DEVICES:]"
+time=2027-01-01T03:31:22.088+05:30 level=INFO source=routes.go:2373 msg="server config" env="map[CUDA_VISIBLE_DEVICES: GGML_VK_VISIBLE_DEVICES: GPU_DEVICE_ORDINAL: HIP_VISIBLE_DEVICES: HSA_OVERRIDE_GFX_VERSION: HTTPS_PROXY: HTTP_PROXY: LLAMA_ARG_FIT: LLAMA_ARG_FIT_TARGET: NO_PROXY: OLLAMA_CONTEXT_LENGTH:4096 OLLAMA_CREATE_REMOTE:false OLLAMA_DEBUG:INFO OLLAMA_DEBUG_LOG_REQUESTS:false OLLAMA_EDITOR: OLLAMA_FLASH_ATTENTION:false OLLAMA_GO_TEMPLATE:true OLLAMA_GPU_OVERHEAD:0 OLLAMA_HOST:http://127.0.0.1:11434 OLLAMA_IGPU_ENABLE: OLLAMA_KEEP_ALIVE:10m0s OLLAMA_KV_CACHE_TYPE: OLLAMA_LLM_LIBRARY: OLLAMA_LOAD_TIMEOUT:5m0s OLLAMA_MAX_LOADED_MODELS:1 OLLAMA_MAX_QUEUE:512 OLLAMA_MAX_TRANSFER_STREAMS:4 OLLAMA_MODELS:C:\\Users\\USER\\.ollama\\models OLLAMA_NOHISTORY:false OLLAMA_NOPRUNE:false OLLAMA_NO_CLOUD:false OLLAMA_NUM_PARALLEL:1 OLLAMA_ORIGINS:[http://localhost https://localhost http://localhost:* https://localhost:* http://127.0.0.1 https://127.0.0.1 http://127.0.0.1:* https://127.0.0.1:* http://0.0.0.0 https://0.0.0.0 http://0.0.0.0:* https://0.0.0.0:* app://* file://* tauri://* vscode-webview://* vscode-file://*] OLLAMA_REMOTES:[ollama.com] OLLAMA_SCHED_SPREAD:false OLLAMA_VULKAN:true ROCR_VISIBLE_DEVICES:]"
 time=2027-01-01T03:31:22.088+05:30 level=INFO source=routes.go:2375 msg="Ollama cloud disabled: false"
 time=2027-01-01T03:31:22.099+05:30 level=INFO source=images.go:989 msg="total blobs: 13"
 time=2027-01-01T03:31:22.106+05:30 level=INFO source=images.go:998 msg="total unused blobs removed: 0"
@@ -12,19 +12,19 @@ time=2027-01-01T03:31:22.112+05:30 level=INFO source=runner.go:60 msg="discoveri
 time=2027-01-01T03:31:23.387+05:30 level=INFO source=model_recommendations.go:177 msg="model recommendations cache sleep scheduled" wait=3h59m46.101405977s consecutive_failures=0
 time=2027-01-01T03:31:25.608+05:30 level=INFO source=types.go:32 msg="inference compute" id=0 filter_id=0 library=CUDA compute=8.6 name=CUDA0 description="NVIDIAGeForce RTX 3050 Laptop GPU" libdirs=ollama,cuda_v13 driver=13.5 pci_id=0000:01:00.0 type=discrete total="4.0 GiB" available="3.2 GiB"
 time=2027-01-01T03:31:25.608+05:30 level=INFO source=routes.go:2485 msg="vram-based default context" total_vram="4.0 GiB" default_num_ctx=4096
-time=2027-01-01T03:46:01.288+05:30 level=INFO source=sched.go:1166 msg="disabling mmap for llama-server load by default" model=C:\Users\rbhol\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff reason=windows_cuda
-time=2027-01-01T03:46:01.290+05:30 level=INFO source=server.go:107 msg="using llama-server for model" model=C:\Users\rbhol\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff
-time=2027-01-01T03:46:01.296+05:30 level=INFO source=llama_server.go:436 msg="starting llama-server" cmd="C:\\Users\\rbhol\\AppData\\Local\\Programs\\Ollama\\lib\\ollama\\llama-server.exe --model C:\\Users\\rbhol\\.ollama\\models\\blobs\\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff --port 60610 --host 127.0.0.1 --no-webui --offline -c 4096 -np 1 --log-verbosity 4 --no-log-prefix --no-log-timestamps --no-jinja --chat-template chatml --load-mode none --flash-attn auto -b 512 -ub 512 --context-shift --keep 4"
+time=2027-01-01T03:46:01.288+05:30 level=INFO source=sched.go:1166 msg="disabling mmap for llama-server load by default" model=C:\Users\USER\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff reason=windows_cuda
+time=2027-01-01T03:46:01.290+05:30 level=INFO source=server.go:107 msg="using llama-server for model" model=C:\Users\USER\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff
+time=2027-01-01T03:46:01.296+05:30 level=INFO source=llama_server.go:436 msg="starting llama-server" cmd="C:\\Users\\USER\\AppData\\Local\\Programs\\Ollama\\lib\\ollama\\llama-server.exe --model C:\\Users\\USER\\.ollama\\models\\blobs\\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff --port 60610 --host 127.0.0.1 --no-webui --offline -c 4096 -np 1 --log-verbosity 4 --no-log-prefix --no-log-timestamps --no-jinja --chat-template chatml --load-mode none --flash-attn auto -b 512 -ub 512 --context-shift --keep 4"
 time=2027-01-01T03:46:01.302+05:30 level=INFO source=sched.go:623 msg="system memory" total="15.4 GiB" free="5.4 GiB" free_swap="6.5 GiB"
 time=2027-01-01T03:46:01.303+05:30 level=INFO source=sched.go:630 msg="gpu memory" id=0 library=CUDA available="2.8 GiB" free="3.2 GiB" minimum="457.0 MiB" overhead="0 B"
-time=2027-01-01T03:46:01.303+05:30 level=INFO source=llama_server.go:1054 msg="loading model via llama-server" model=C:\Users\rbhol\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff
+time=2027-01-01T03:46:01.303+05:30 level=INFO source=llama_server.go:1054 msg="loading model via llama-server" model=C:\Users\USER\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff
 time=2027-01-01T03:46:01.303+05:30 level=INFO source=llama_server.go:1307 msg="waiting for llama-server to start responding"
 time=2027-01-01T03:46:01.303+05:30 level=INFO source=llama_server.go:1362 msg="waiting for llama-server to become available" status="llm server error"
 srv  llama_server: initializing ...
-load_backend: loaded CPU backend from C:\Users\rbhol\AppData\Local\Programs\Ollama\lib\ollama\ggml-cpu-haswell.dll
+load_backend: loaded CPU backend from C:\Users\USER\AppData\Local\Programs\Ollama\lib\ollama\ggml-cpu-haswell.dll
 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 4095 MiB):
   Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 4095 MiB
-load_backend: loaded CUDA backend from C:\Users\rbhol\AppData\Local\Programs\Ollama\lib\ollama\cuda_v13\ggml-cuda.dll
+load_backend: loaded CUDA backend from C:\Users\USER\AppData\Local\Programs\Ollama\lib\ollama\cuda_v13\ggml-cuda.dll
 cmn  common_param: common_params_print_info: build 1 (631109b34) with Clang 18.1.8 for Windows AMD64
 cmn  common_param: common_params_print_info: verbosity = 4 (adjust with the `-lv N` CLI arg)
 cmn  common_param: device_info:
@@ -35,8 +35,8 @@ srv  init_listene: The UI is disabled
 srv  init_listene: Use --ui/--no-ui (or deprecated --webui/--no-webui) to enable/disable
 srv          init: using 15 threads for HTTP server
 srv  llama_server: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
-srv    load_model: loading model 'C:\Users\rbhol\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff'
-srv    load_model: local path 'C:\Users\rbhol\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff'
+srv    load_model: loading model 'C:\Users\USER\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff'
+srv    load_model: local path 'C:\Users\USER\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff'
 cmn  common_init_: fitting params to device memory ...
 cmn  common_init_: (for bugs during this step try to reproduce them with -fit off, or provide --verbose logs if the bug only occurs with -fit on)
 common_params_fit_impl: getting device memory data for initial parameters:
@@ -75,7 +75,7 @@ common_params_fit_impl: set ngl_per_device[0].n_layer=26
 common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 3050 Laptop GPU): 26 layers,   2226 MiB used,   1078 MiB free
 common_fit_params: successfully fit params to free device memory
 common_fit_params: fitting params to free memory took 2.04 seconds
-llama_model_loader: loaded meta data with 30 key-value pairs and 255 tensors from C:\Users\rbhol\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff (version GGUF V3 (latest))
+llama_model_loader: loaded meta data with 30 key-value pairs and 255 tensors from C:\Users\USER\.ollama\models\blobs\sha256-dde5aa3fc5ffc17176b5e8bdc82f587b24b2678c6c66101bf7da77af9f7ccdff (version GGUF V3 (latest))
 llama_model_loader: Dumping metadata keys/values. Note: KV overrides do not apply in this output.
 llama_model_loader: - kv   0:                       general.architecture str              = llama
 llama_model_loader: - kv   1:                               general.type str              = model
@@ -123,6 +123,7 @@ load: special tokens cache size = 256
 load: token to piece cache size = 0.7999 MB
 print_info: arch                  = llama
 print_info: vocab_only            = 0
+print_info: no_alloc              = 0
 print_info: n_ctx_train           = 131072
 print_info: n_embd_inp            = 3072
 print_info: n_embd                = 3072
@@ -224,6 +225,7 @@ slot   load_model: id  0 | task -1 | new slot, n_ctx = 4096
 srv    load_model: prompt cache is enabled, size limit: 8192 MiB
 srv    load_model: use `--cache-ram 0` to disable the prompt cache
 srv    load_model: for more info see https://github.com/ggml-org/llama.cpp/pull/16391
+srv    load_model: context checkpoints enabled, max = 32, min spacing = 8192
 srv          init: idle slots will be saved to prompt cache upon starting a new task
 srv          init: init: chat template, example_format: '<|im_start|>system
 You are a helpful assistant<|im_end|>
@@ -340,6 +342,12 @@ srv        update:  - cache state: 2 prompts, 280.578 MiB (limits: 8192.000 MiB,
 srv        update:    - prompt 0000015A9C7B2130:    1323 tokens, checkpoints:  0,   144.719 MiB
 srv        update:    - prompt 0000015A8F00BF70:    1242 tokens, checkpoints:  0,   135.859 MiB
 srv  get_availabl: prompt cache update took 129.72 ms
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 104 | processing task, is_child = 0
 slot   operator(): id  0 | task 104 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 1041
 slot   operator(): id  0 | task 104 | cached n_tokens = 28, memory_seq_rm [28, end)
@@ -357,6 +365,12 @@ srv  update_slots: all slots are idle
 srv  server_strea: conv_id= (empty=1)
 slot get_availabl: id  0 | task -1 |  - checking sim = 1.000 (1041/1041) > 0.100
 slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.967
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 143 | processing task, is_child = 0
 slot   operator(): id  0 | task 143 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 1041
 slot   operator(): id  0 | task 143 | need to evaluate at least 1 token for each active slot (n_past = 1041, task.n_tokens() = 1041)
@@ -386,6 +400,12 @@ srv        update:    - prompt 0000015A9C7B2130:    1323 tokens, checkpoints:  0
 srv        update:    - prompt 0000015A8F00BF70:    1242 tokens, checkpoints:  0,   135.859 MiB
 srv        update:    - prompt 0000015A8F00C010:    1077 tokens, checkpoints:  0,   117.810 MiB
 srv  get_availabl: prompt cache update took 115.16 ms
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 181 | processing task, is_child = 0
 slot   operator(): id  0 | task 181 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 2030
 slot   operator(): id  0 | task 181 | cached n_tokens = 28, memory_seq_rm [28, end)
@@ -402,10 +422,16 @@ slot      release: id  0 | task 181 | stop processing: n_tokens = 2200, truncate
 srv  update_slots: all slots are idle
 [GIN] 2027/01/01 - 03:47:28 | 200 |    7.3373903s |       127.0.0.1 | POST     "/v1/messages"
 [GIN] 2027/01/01 - 03:47:28 | 200 |            0s |       127.0.0.1 | HEAD     "/"
-[GIN] 2027/01/01 - 03:47:28 | 200 |       529.4µs |       127.0.0.1 | GET      "/api/ps"
+[GIN] 2027/01/01 - 03:47:28 | 200 |            0s |       127.0.0.1 | GET      "/api/ps"
 srv  server_strea: conv_id= (empty=1)
 slot get_availabl: id  0 | task -1 |  - checking sim = 1.000 (2030/2030) > 0.100
 slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.923
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 356 | processing task, is_child = 0
 slot   operator(): id  0 | task 356 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 2030
 slot   operator(): id  0 | task 356 | need to evaluate at least 1 token for each active slot (n_past = 2030, task.n_tokens() = 2030)
@@ -439,6 +465,12 @@ srv        update:    - prompt 0000015A8F00BF70:    1242 tokens, checkpoints:  0
 srv        update:    - prompt 0000015A8F00C010:    1077 tokens, checkpoints:  0,   117.810 MiB
 srv        update:    - prompt 0000015B33FDB170:    2229 tokens, checkpoints:  0,   243.823 MiB
 srv  get_availabl: prompt cache update took 211.40 ms
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 557 | processing task, is_child = 0
 slot   operator(): id  0 | task 557 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 1461
 slot   operator(): id  0 | task 557 | cached n_tokens = 28, memory_seq_rm [28, end)
@@ -457,6 +489,12 @@ srv  update_slots: all slots are idle
 srv  server_strea: conv_id= (empty=1)
 slot get_availabl: id  0 | task -1 |  - checking sim = 1.000 (1461/1461) > 0.100
 slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.977
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 595 | processing task, is_child = 0
 slot   operator(): id  0 | task 595 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 1461
 slot   operator(): id  0 | task 595 | need to evaluate at least 1 token for each active slot (n_past = 1461, task.n_tokens() = 1461)
@@ -490,6 +528,12 @@ srv        update:    - prompt 0000015A8F00C010:    1077 tokens, checkpoints:  0
 srv        update:    - prompt 0000015B33FDB170:    2229 tokens, checkpoints:  0,   243.823 MiB
 srv        update:    - prompt 0000015B33FDB2B0:    1508 tokens, checkpoints:  0,   164.955 MiB
 srv  get_availabl: prompt cache update took 142.72 ms
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 644 | processing task, is_child = 0
 slot   operator(): id  0 | task 644 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 1535
 slot   operator(): id  0 | task 644 | cached n_tokens = 28, memory_seq_rm [28, end)
@@ -508,6 +552,12 @@ srv  update_slots: all slots are idle
 srv  server_strea: conv_id= (empty=1)
 slot get_availabl: id  0 | task -1 |  - checking sim = 1.000 (1535/1535) > 0.100
 slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.979
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 681 | processing task, is_child = 0
 slot   operator(): id  0 | task 681 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 1535
 slot   operator(): id  0 | task 681 | need to evaluate at least 1 token for each active slot (n_past = 1535, task.n_tokens() = 1535)
@@ -543,6 +593,12 @@ srv        update:    - prompt 0000015B33FDB170:    2229 tokens, checkpoints:  0
 srv        update:    - prompt 0000015B33FDB2B0:    1508 tokens, checkpoints:  0,   164.955 MiB
 srv        update:    - prompt 0000015B33FDB350:    1555 tokens, checkpoints:  0,   170.097 MiB
 srv  get_availabl: prompt cache update took 146.90 ms
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 703 | processing task, is_child = 0
 slot   operator(): id  0 | task 703 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 1914
 slot   operator(): id  0 | task 703 | cached n_tokens = 28, memory_seq_rm [28, end)
@@ -564,6 +620,12 @@ srv  update_slots: all slots are idle
 srv  server_strea: conv_id= (empty=1)
 slot get_availabl: id  0 | task -1 |  - checking sim = 1.000 (1914/1914) > 0.100
 slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.870
+slot launch_slot_: id  0 | task -1 | sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist
+slot launch_slot_: id  0 | task -1 | sampler params:
+        repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+        dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+        top_k = 40, top_p = 0.900, min_p = 0.000, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.800
+        mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
 slot launch_slot_: id  0 | task 994 | processing task, is_child = 0
 slot   operator(): id  0 | task 994 | new prompt, n_ctx_slot = 4096, n_keep = 4, task.n_tokens = 1914
 slot   operator(): id  0 | task 994 | need to evaluate at least 1 token for each active slot (n_past = 1914, task.n_tokens() = 1914)
