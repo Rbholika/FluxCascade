@@ -109,14 +109,21 @@ added latency (~0.6 ms passthrough, ~0.9 ms per_task) is the common gateway path
 `prepare()` (request decode of the client's 40 tools, router, deref-loop wrap, response
 encode, HTTP) — similar in magnitude for both.
 
-**Timer sanity** (probe, N=400/strategy): `store_get` reports 275 distinct continuous
-values from 0.506 to 2.698 ms, so the clock resolves well below 1 ms — the Redis numbers
-are real. `compile` for the 9-tool per_task set is bimodal: ~60 % of samples read exactly
-0.000 ms and the rest cluster at ~0.5 ms (one scheduler/GC quantum; nothing between
-0.001 and ~0.31 ms), i.e. the **median compile sits below this host's effective timing
-floor (≲0.3 ms), surfacing only at p95 (~0.7 ms)** — so read per_task `compile` p50 as
-"below timer resolution", not a true zero. With 40 tools (passthrough) compile rises
-above the floor and is resolved (p50 0.36–0.45 ms). Overhead is flat 25→50 req/s (no
+**Why per_task `compile` p50 reads 0.000 ms** (investigated, not guessed). It is **not a
+cache**: `compiler.Compile` has no memoization — it re-clones the request, canonicalizes
+every tool schema and re-hashes the prefix on every call (`internal/compiler/compile.go`).
+It is **not free work** either: `BenchmarkCompile` (`internal/compiler/compile_bench_test.go`)
+measures the real cost at **~0.087 ms for 9 tools** and **~0.41 ms for 40** on this host.
+The reading is a **per-call timer-resolution artifact**: a single `time.Since` around the
+benchmarked 0.087 ms compile returns `0s` on this Windows box, so the 9-tool compile (per_task)
+falls below the handler's effective per-call wall-clock floor and reports 0.000 at p50; the
+40-tool compile (passthrough) is larger and registers (p50 0.36–0.45 ms). So read per_task
+`compile` p50 as "below timer resolution (true cost ~0.09 ms, benchmarked)", not a true zero.
+What is **not determined**: the exact per-call floor and why the longer `store_get` intervals
+(0.5–2.7 ms) still resolve into many distinct values while a sub-0.1 ms compile does not — the
+handler numbers are wall-clock-resolution-bound at the sub-0.1 ms scale, so the benchmark, not
+the header, is the source of truth for compile cost. `store_get` itself is unaffected: its
+values (0.5–2.7 ms) sit well above that scale and are real. Overhead is flat 25→50 req/s (no
 queueing at these rates on this laptop). Mock only, so upstream TTFT is ~0 by
 construction; this isolates gateway work, not provider time.
 

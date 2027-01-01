@@ -13,6 +13,8 @@
 
 Rules: no network in unit tests; time is injected; seeds fixed; a failing RBAC property test blocks everything else.
 
+**Live agent integration tests** (`evals/tests/test_agent.py::test_task_end_to_end_mock`, mirrored in `retrieval-py/tests`): these drive the reference agent against a **running** gateway and are gated by `_gateway_up()` (`127.0.0.1:8080`) — they **skip** in the standard `make test` when no gateway is up. When run, they need (a) the gateway configured with the **full role-key set** (`sk-developer`/`sk-sre`/`sk-admin`/`sk-analyst`/`sk-all` → role masks 1/2/4/8/15) so per-task roles authenticate, and (b) a **mock upstream that scripts the task's expected tool calls**. Pointed at an ad-hoc gateway (partial key set, or a mock that returns no tool calls) they fail with 401s or `tool_calls_per_turn=[[]]` assertion misses — an environment gap, not a code regression (reproducible on a clean checkout). Run them via the full integration setup, not the unit gate.
+
 ## Must-have test cases (checklist)
 - [ ] Breaker: closed→open after N failures; open rejects; half-open allows exactly one probe; probe success closes; `Retry-After` extends cooldown
 - [ ] Router: TTFT timeout → next provider; 429 before first byte → next; error after first byte → client error, no switch; all fail → 503 with attempts
