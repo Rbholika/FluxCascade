@@ -87,6 +87,14 @@ class TaskRun:
     truncated_output: bool = False  # a turn hit finish_reason=length (hit max_tokens): excluded
     answer: str = ""            # the model's final answer text (auditability; synthetic only)
     assertion_results: list[dict] = field(default_factory=list)  # per-assertion pass/fail
+    # Per-turn instrumentation, aligned 1:1 with latency_ms_per_turn, so a per-turn
+    # latency can be read against the ONE turn's work that produced it (STEP-21). The
+    # row-level output_tokens is a task SUM and cannot be attributed to a turn; these
+    # can. upstream_calls is how many upstream attempts the gateway made that turn
+    # (1 happy path; >1 = a failover/retry chain), from X-Flux-Attempts.
+    output_tokens_per_turn: list[int] = field(default_factory=list)
+    deref_hops_per_turn: list[int] = field(default_factory=list)
+    upstream_calls_per_turn: list[int] = field(default_factory=list)
 
 
 # ---- scoring ---------------------------------------------------------------
@@ -158,6 +166,9 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
     tools = list(full_candidate_tools())
 
     latencies: list[float] = []
+    out_per_turn: list[int] = []      # completion tokens for THIS turn (not the task sum)
+    deref_per_turn: list[int] = []    # deref hops the gateway did for THIS turn
+    ucalls_per_turn: list[int] = []   # upstream attempts the gateway made for THIS turn
     in_tok = out_tok = cached_tok = 0
     tools_sent = offloaded = deref = 0
     prefix_changes = 0
@@ -176,6 +187,12 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
                                        max_tokens=max_tokens, est_tokens=est_turn_tokens)
         latencies.append(res.latency_ms)
         h = res.headers
+        # Per-turn instrumentation, recorded for EVERY turn (including an error turn)
+        # so these arrays stay aligned 1:1 with latencies. On an error turn usage is
+        # empty (0 tokens) but the gateway still reports its attempts/deref headers.
+        out_per_turn.append(int(res.usage.get("completion_tokens", 0) or 0))
+        deref_per_turn.append(_int(h.get("deref_hops")))
+        ucalls_per_turn.append(_attempt_count(h.get("attempts")))
         # Runtime Ollama context guard: if the backup served this turn and the
         # prompt alone left no room for the completion (prompt > ctx - max_tokens),
         # the turn is at risk of silent truncation — flag it, excluded from scoring.
@@ -255,6 +272,8 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         tool_calls_made=world.tool_names_called(), rate_limited=rate_limited,
         ctx_risk=ctx_risk, truncated_output=truncated_output,
         answer=answer, assertion_results=assertion_results,
+        output_tokens_per_turn=out_per_turn, deref_hops_per_turn=deref_per_turn,
+        upstream_calls_per_turn=ucalls_per_turn,
     )
 
 
@@ -263,3 +282,12 @@ def _int(s: str | None) -> int:
         return int(s) if s else 0
     except (TypeError, ValueError):
         return 0
+
+
+def _attempt_count(s: str | None) -> int:
+    """Upstream attempts the gateway made for one client turn, from X-Flux-Attempts
+    (comma-separated `provider:outcome`, e.g. "groq:429,ollama:ok"). 1 on the happy
+    path; >1 means a failover/retry chain folded into that single client turn."""
+    if not s:
+        return 0
+    return len([p for p in s.split(",") if p.strip()])

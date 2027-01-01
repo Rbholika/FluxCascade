@@ -73,7 +73,8 @@ def run_agent_scenario(scn: Scenario, sha: str, ts: str, dirty: bool) -> Scenari
                                            upstream="mock", seed=scn.seed)
                         rows.append(results.result_row(
                             run, scenario=scn.name, cfg_hash=cfg_hash, seed=scn.seed,
-                            sha=sha, ts=ts, condition=cond.name, dirty=dirty))
+                            sha=sha, ts=ts, condition=cond.name, dirty=dirty,
+                            chaos_injected=bool(cond.chaos)))
     out = results.write_rows(rows, scenario=scn.name, sha=sha, ts=ts, dirty=dirty)
     return ScenarioResult(scn.name, str(out), len(rows))
 
@@ -145,6 +146,20 @@ def run_failover_tax(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioR
 KEY_ENV = {"groq": "GROQ_API_KEY", "gemini": "GEMINI_API_KEY"}
 
 
+def _ensure_obs() -> None:
+    """Best-effort: bring up the compose `obs` profile (Jaeger) before a real run so
+    the gateway's OTLP spans have a collector (_real_env points the gateway at 4318).
+    Never aborts the run — if docker is unavailable the run still works, just without
+    spans; we print a note so a missing collector isn't silently mistaken for a bug."""
+    try:
+        r = subprocess.run(["docker", "compose", "--profile", "obs", "up", "-d", "--wait", "jaeger"],
+                           capture_output=True, text=True, timeout=120, check=False)
+        if r.returncode != 0:
+            print(f"(obs) could not start Jaeger; real run will have no spans: {r.stderr.strip()[:200]}")
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"(obs) docker unavailable; real run will have no spans: {e}")
+
+
 def _provider_spec(provider: str, model: str) -> str:
     """A FLUX_PROVIDERS entry for a real provider, built from limits.yaml so the
     base_url/wire/completions_path are the cited ones (never invented)."""
@@ -169,6 +184,10 @@ def _real_env(scn: Scenario, cond, chaos: str = "") -> dict:
         specs.append(_provider_spec(scn.backup, _backup_model(scn.backup)))
     env = dict(scenarios.base_env())
     env["FLUX_PROVIDERS"] = ";".join(specs)
+    # Real runs export OTel spans to the compose `obs` Jaeger (OTLP/HTTP on 4318). The
+    # gateway's exporter is a no-op unless this is set (telemetry/otel.go), so without
+    # it a real run has no spans to decompose a slow turn with (the gap STEP-21 hit).
+    env.setdefault("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
     if chaos:
         env["FLUX_CHAOS"] = chaos
         env["FLUX_CHAOS_SEED"] = str(scn.seed)
@@ -234,7 +253,8 @@ def run_real_agent(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
                                        local_provider=scn.backup, local_ctx=local_ctx)
                     rows.append(results.result_row(
                         run, scenario=scn.name, cfg_hash=cfg_hash, seed=scn.seed, sha=sha,
-                        ts=ts, condition=cond.name, dirty=dirty, backup_cache=None))
+                        ts=ts, condition=cond.name, dirty=dirty, backup_cache=None,
+                        chaos_injected=bool(cond.chaos)))
     out = results.write_rows(rows, scenario=scn.name, sha=sha, ts=ts, dirty=dirty)
     return ScenarioResult(scn.name, str(out), len(rows))
 
@@ -367,6 +387,7 @@ def run_scenario(name: str, *, dry_run: bool = False, allow_dirty: bool = False,
         if dirty and not allow_dirty:
             raise RuntimeError("refusing to run on a dirty tree; commit or pass --allow-dirty")
         sha, ts = results.git_sha(), results.now_iso()
+        _ensure_obs()  # start Jaeger so the real run's gateway spans are collected
         if scn.kind == "failover_tax":
             return [run_real_failover_tax(scn, sha, ts, dirty)]
         return [run_real_agent(scn, sha, ts, dirty)]

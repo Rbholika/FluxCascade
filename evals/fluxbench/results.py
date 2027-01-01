@@ -50,7 +50,7 @@ def now_iso() -> str:
 
 def result_row(run: TaskRun, *, scenario: str, cfg_hash: str, seed: int, sha: str,
                ts: str, condition: str = "", dirty: bool = False,
-               backup_cache: str | None = None) -> dict:
+               backup_cache: str | None = None, chaos_injected: bool = False) -> dict:
     """Build a §7.4 result row from a reference-agent TaskRun. Token counts are
     mock tokens when upstream == mock (labeled by the upstream field)."""
     lat = run.latency_ms_per_turn
@@ -63,6 +63,12 @@ def result_row(run: TaskRun, *, scenario: str, cfg_hash: str, seed: int, sha: st
         "cached_input_tokens": run.cached_input_tokens,
         "list_price_usd": None,  # TBD until cited prices are pasted (V14)
         "latency_ms": {"p_turn": lat, "retrieval": {}},
+        # Per-turn instrumentation aligned 1:1 with latency_ms.p_turn (STEP-21), so a
+        # slow turn can be read against that turn's output length / deref / upstream
+        # attempts — the row-level token totals are task SUMS and can't be.
+        "per_turn": {"output_tokens": run.output_tokens_per_turn,
+                     "deref_hops": run.deref_hops_per_turn,
+                     "upstream_calls": run.upstream_calls_per_turn},
         "failover": {"happened": run.failover_happened, "from": None, "to": run.failover_to,
                      "backup_cache": backup_cache,
                      "tax": {"tokens": 0, "ms": 0, "usd": None, "dropped_blocks": 0}},
@@ -80,6 +86,10 @@ def result_row(run: TaskRun, *, scenario: str, cfg_hash: str, seed: int, sha: st
         "precision": run.precision, "recall": run.recall,
         "tool_calls_made": run.tool_calls_made,
     }
+    if chaos_injected:
+        # Marks an injected-chaos row so a forced 429 is never mistaken for a genuine
+        # provider rate limit when scoring (analyze._rate_limited_excluded, STEP-21).
+        row["chaos_injected"] = True
     if dirty:
         row["dirty"] = True
     return row

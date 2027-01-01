@@ -265,6 +265,42 @@ def test_result_row_has_required_fields():
     assert row["synthetic"] is True and row["list_price_usd"] is None
 
 
+def test_result_row_records_per_turn_and_chaos_injected():
+    """Per-turn arrays are persisted aligned 1:1 with the turns, and an injected-chaos
+    row is flagged so its 429 is scored, not excluded (STEP-21)."""
+    run = TaskRun(task_id="t1", strategy="per_task", upstream="mock", turns=2, success=True,
+                  assertion_failures=[], precision=1.0, recall=1.0, f1=1.0, f1_equiv=1.0,
+                  input_tokens=100, output_tokens=12, cached_input_tokens=0, tools_sent=9,
+                  prefix_changes=0, offloaded_bytes=0, deref_hops=1, failover_happened=False,
+                  failover_to=None, latency_ms_per_turn=[3.0, 4.0], errors=[], tool_calls_made=["x"],
+                  output_tokens_per_turn=[5, 7], deref_hops_per_turn=[0, 1],
+                  upstream_calls_per_turn=[1, 2])
+    row = results.result_row(run, scenario="chaos-429-storm", cfg_hash="sha256-abc", seed=42,
+                             sha="deadbee", ts="2026-12-31T00:00:00+00:00",
+                             condition="without_router", chaos_injected=True)
+    pt = row["per_turn"]
+    assert len(pt["output_tokens"]) == row["turns"] == len(row["latency_ms"]["p_turn"])
+    assert pt["output_tokens"] == [5, 7] and pt["deref_hops"] == [0, 1]
+    assert pt["upstream_calls"] == [1, 2]
+    assert row["chaos_injected"] is True
+
+
+def test_attempt_count_parses_flux_attempts_header():
+    from fluxbench.agent.loop import _attempt_count
+    assert _attempt_count(None) == 0 and _attempt_count("") == 0
+    assert _attempt_count("groq:ok") == 1
+    assert _attempt_count("groq:429,ollama:ok") == 2
+    assert _attempt_count("groq:429, ollama:ok ,gemini:ok") == 3
+
+
+def test_real_env_points_gateway_at_jaeger():
+    """A real run exports spans to the compose obs Jaeger (OTLP/HTTP 4318), else the
+    gateway exporter is a no-op and a slow turn can't be decomposed (STEP-21)."""
+    from fluxbench.runner import _real_env
+    scn = scenarios.load("real-free-tier")
+    assert _real_env(scn, None)["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:4318"
+
+
 # ---- all-mock scenario wiring ----------------------------------------------
 
 def test_all_mock_includes_mock_scenarios():
