@@ -147,6 +147,27 @@ def test_pacer_correct_last_uses_actual_tokens():
     assert p._window[-1][1] == 1600
 
 
+def test_history_aware_estimate_paces_long_turn_more_than_turn1():
+    """The per-turn pacing estimate is history-aware (Phase 2c): a turn with a long
+    accumulated history estimates higher than turn 1, so it reserves more of the TPM
+    window and thus paces more. Same tool-schema term for both (isolates history)."""
+    from fluxbench.agent.client import Pacer
+    from fluxbench.agent.loop import _est_upstream_turn_tokens
+    tools_tok = 500
+    turn1 = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+    long_hist = turn1 + [{"role": "assistant", "content": "a" * 4000},
+                         {"role": "tool", "content": "t" * 8000}]
+    e1 = _est_upstream_turn_tokens(turn1, tools_tok)
+    en = _est_upstream_turn_tokens(long_hist, tools_tok)
+    assert en > e1                       # history grew the estimate
+    # A TPM pacer reserves the estimate in its rolling window, so the long-history turn
+    # books more budget (and would wait longer under load) than turn 1.
+    p = Pacer(rpm=0, tpm=1_000_000)
+    p.wait(e1); reserved_turn1 = p._window[-1][1]
+    p.wait(en); reserved_longhist = p._window[-1][1]
+    assert reserved_longhist > reserved_turn1
+
+
 # ---- cold/warm failover nonce (STEP-17, D27) -------------------------------
 
 def test_failover_nonce_unique_and_prefix_leading():

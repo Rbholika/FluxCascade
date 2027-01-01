@@ -231,7 +231,10 @@ def run_real_agent(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
     for cond in scn.conditions:
         k = int(cond.env.get("FLUX_RETRIEVE_K", budget.DEFAULT_K))
         offload_on, thr = budget.offload_params(cond.env)
-        est = budget.est_prompt_tokens(cond.strategy, k) + 80  # strategy-aware per-turn (+ system/user)
+        # Tool-schema tokens only; run_task now adds the live grown history per turn
+        # (history-aware pacing), so system/user/history are counted from the real
+        # messages instead of a flat +80 that ignored multi-turn growth.
+        est = budget.est_prompt_tokens(cond.strategy, k)
         with GatewayStack(_real_env(scn, cond), BASE_URL, log_path=_gw_log(scn.name, cond.name)):
             for task in tasks:
                 ok, reason, _ = budget.feasibility_task(task, cond.strategy, scn.provider, scn.model,

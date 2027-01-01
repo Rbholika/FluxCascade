@@ -190,9 +190,13 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
     answer = ""
 
     for _ in range(task.max_turns):
+        # History-aware per-turn pacing estimate: tool schemas (est_turn_tokens, from
+        # the runner) + the live grown history. Recomputed each turn so a long-history
+        # turn reserves more TPM than turn 1 (the static figure did not grow).
+        est_live = _est_upstream_turn_tokens(messages, est_turn_tokens)
         res: ChatResult = client.chat(messages, tools, strategy=strategy,
                                        session_id=session_id, task_id=task_id,
-                                       max_tokens=max_tokens, est_tokens=est_turn_tokens,
+                                       max_tokens=max_tokens, est_tokens=est_live,
                                        temperature=temperature)
         latencies.append(res.latency_ms)
         h = res.headers
@@ -293,6 +297,18 @@ def _int(s: str | None) -> int:
         return int(s) if s else 0
     except (TypeError, ValueError):
         return 0
+
+
+def _est_upstream_turn_tokens(messages: list[dict], tools_tok: int) -> int:
+    """History-aware upstream prompt estimate for the CURRENT turn: the strategy's
+    tool-schema tokens (what the gateway forwards, passed in) plus the live grown
+    conversation so far (chars/4). Same decomposition as budget.est_task_turn_tokens
+    (tool schemas + accumulated history), but measured from the REAL messages, so it
+    rises every turn — the static turn-1 figure under-estimates multi-turn history and
+    can let the pacer under-reserve on a tight-TPM provider (RESULTS-ANALYSIS follow-up).
+    (Lives here, not in budget, because budget imports this module — avoiding a cycle.)"""
+    hist = sum((len(json.dumps(m, separators=(",", ":"))) + 3) // 4 for m in messages)
+    return tools_tok + hist
 
 
 def _attempt_count(s: str | None) -> int:

@@ -133,9 +133,12 @@ the file's actual per-turn tokens:
   `triage_5xx` 1,954; `post_deploy_note` 1,593) — the static catalog-only estimate
   misses accumulated tool-result history. But per_task's absolute size is tiny
   (≤7.3k/turn vs the 250,000 TPM), so the under-estimate never risks a 429.
-- *Follow-up (not done this step):* make the pacer estimate history-aware for
-  multi-turn (walk the grown prompt, as `est_task_turn_tokens` already does for
-  feasibility) — harmless today, but it would matter on a tighter-TPM provider.
+- *Follow-up (done, STEP-21 Phase 2c):* the pacer estimate is now **history-aware** —
+  `run_task` recomputes the per-turn estimate from the live messages
+  (`_est_upstream_turn_tokens` = tool schemas + grown history, the same decomposition as
+  `est_task_turn_tokens`) instead of reusing the flat turn-1 figure, so a long-history
+  turn reserves more TPM. Harmless on the 250k-TPM providers measured here; it would
+  matter on a tighter-TPM provider.
 
 **Per-turn latency (select, `786ac4b`).** Per-turn latency on Gemini is not explained
 by gateway overhead (no extra upstream calls per turn) or prompt size; it is partly the
