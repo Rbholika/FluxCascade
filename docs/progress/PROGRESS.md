@@ -26,8 +26,8 @@ completed steps, "see git log" for the step in progress (avoids amend loops).
 | STEP-18 | todo | | | stretch, only after "do stretch" |
 | STEP-19 | todo | | | stretch; Jev checkpoint |
 | STEP-20 | todo | | | stretch |
-| STEP-21 | todo | | | |
-| STEP-22 | todo | | | day-7 final |
+| STEP-21 | in progress | see git log | progress/DAY-6.md, progress/DAY-7.md | Day 6–7 docs/hardening. README with measured results + `check_numbers.py` (in `make lint`/CI); "measured prototype" framing + "not production-ready" list; compose images pinned by digest; Quickstart fixed (bench owns gateway+mock); chaos-429 exclusion bug fixed + re-run clean (without_router back to N=6); per-turn instrumentation (output/deref/upstream-calls/tool-call args) + tracing on real runs; hedged per-turn latency note. Phase 2a–2e: temperature=0 passthrough (both wires), history-aware pacer, stdlib `cmd/loadgen` + a real gateway-overhead run (docs/18), Gemini implicit-cache probe → `cached_input_tokens` mapping (`61523f7`). Reference docs added: `docs/INCIDENTS.md` (63 incidents), `docs/CONCEPTS.md`, `docs/COST-ANALYSIS.md`. STEP-18–20 (stretch) deferred |
+| STEP-22 | todo | | | day-7 final: demo, resume bullets (docs/14), AUDIT.md |
 
 ## Open questions for Ritwik
 - None open.

@@ -1,5 +1,10 @@
 # STEP 17: first measured results (HUMAN CHECKPOINT)
 
+> The methodology bugs found and fixed across this step (warm-cache control, RPM→TPM
+> pacing, per-turn feasibility, rate_limited category, the dropped M2 ratio, cap-truncation,
+> the Gemini thought-signature saga, the DEVNULL gateway logs) are logged with SHAs in
+> [`../INCIDENTS.md`](../INCIDENTS.md) §E and §F.
+
 ## Built
 - **`evals/analyze.py`** — summarizes the published result files into Tables A–E
   (Markdown), every cell with its N, a 95% Wilson interval for rates, a mock/real

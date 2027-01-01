@@ -4,6 +4,8 @@ Every number here comes from a committed result file in `evals/results/published
 summarized by `evals/analyze.py` (run it to regenerate the tables). Nothing is
 hand-typed from memory (D8). This is a **synthetic 6-task benchmark**; at N=6 the
 95% Wilson intervals are wide, so read each rate with its interval, not as a point.
+Measurement pitfalls corrected along the way are logged in [`INCIDENTS.md`](INCIDENTS.md)
+§E and cross-referenced inline below.
 
 **First run** (commit `195df47`, clean tree, 2026-12-31):
 - `2026-12-31_select-full-vs-rag_195df47.jsonl` — Gemini `gemini-3.5-flash-lite`, M2 selection.
@@ -127,7 +129,7 @@ the file's actual per-turn tokens:
   The catalog schema dominates each full_catalog turn, so history growth barely moves
   it and the static figure stays an over-estimate. The single 429 is therefore **not**
   a prompt under-estimate — it is rolling-window/RPM burstiness (or Gemini's momentary
-  per-minute budget); one 429 in 26 full_catalog turns.
+  per-minute budget); one 429 in 26 full_catalog turns. ([INCIDENTS](INCIDENTS.md) E24.)
 - **per_task: under-estimated, but harmless.** Static est **1,416/turn**, yet three
   per_task tasks exceeded it as history grew (`offload_logs` **7,299/turn**, ~5×;
   `triage_5xx` 1,954; `post_deploy_note` 1,593) — the static catalog-only estimate
@@ -178,6 +180,8 @@ future run makes exactly this case auditable; the `786ac4b` row predates it.) Ne
 Answer-text grading would have scored the manifest claim a success; deterministic,
 side-effect-based scoring (the tool-call and world-state assertions) caught it. This
 is the concrete case for deterministic scoring over an answer-text or LLM judge (D20).
+(Logged as [INCIDENTS](INCIDENTS.md) E14 — the "hallucinated Slack post" was reworded to
+"claimed a manifest check it never performed"; tool-call args are now recorded per turn.)
 
 The revised exclusion: one `per_task` row (`post_deploy_note`) shows `in=0, out=0,
 turns=1` with the error `empty or malformed body (mid-stream cut?)`. That is a
@@ -198,8 +202,8 @@ completed on Gemini** in either run. What changed between runs is the *diagnosis
   all 12 rows. Gemini 3 requires the `thought_signature` (carried on
   `tool_calls[].extra_content`) echoed on the follow-up turn or it 400s.
 
-So the cause is proven, and the gateway now has the thought-signature passthrough
-(golden + mock tests green). But the re-run still shows 0 completion on Gemini
+So the cause is proven ([INCIDENTS](INCIDENTS.md) F1, with the before/after result files),
+and the gateway now has the thought-signature passthrough (golden + mock tests green). But the re-run still shows 0 completion on Gemini
 because the **reference agent** rebuilds the assistant message from its parsed
 `ChatResult` and drops `extra_content` — so the signature never reaches the
 follow-up request. Remaining work: carry `extra_content` through the agent client,

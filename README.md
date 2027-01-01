@@ -250,6 +250,8 @@ Running real providers surfaced real defects. Each is fixed, committed, and test
 4. **Cap-truncation detector gap.** A single-turn output that hit the provider `max_tokens` cap (no `finish_reason=length`) was scored as a model miss. The revised scoring excludes it as a cap/harness artifact, with a count (commit `003eaf0`, test `evals/tests/test_bench.py::test_analyze_revised_excludes_pipeline_error_and_cap_truncation`).
 5. **A model-retyped log was replaced by the original capture.** The M7 Ollama timing came from the operator's original server-log capture, not a retyped copy; the parser re-pairs it to the 12 rows and asserts cold ≤32 / warm = n−1 prefix reuse, failing loudly otherwise (commit `e1a4114`, parser `evals/fluxbench/ollama_log.py`). All M7 numbers were unchanged by the re-pairing.
 
+The **full incident log** — every incident with symptom, root cause, fix commit + test, and an interview-ready lesson — is in [`docs/INCIDENTS.md`](docs/INCIDENTS.md).
+
 ## Comparison with other gateways
 
 **Not compared.** FluxCascade has not been benchmarked against other AI gateways (e.g. LiteLLM, OpenRouter, Portkey), and this README makes **no feature or performance claims about them** — doing so responsibly would require citing their official docs and running them on the same harness, which this project has not done. Treat FluxCascade's numbers as self-relative (per_task vs full_catalog, with-router vs without-router), not as a cross-product comparison.
@@ -296,7 +298,16 @@ FluxCascade is a measured prototype. Running it as a real service would need, at
 
 ## Future work
 
-See [`docs/17-RISKS.md`](docs/17-RISKS.md). Highlights: a history-aware pacer estimate (the current per-turn estimate ignores growing multi-turn history); larger N and controlled temperature; the stretch scorer/cascade (STEP-18+).
+See [`docs/17-RISKS.md`](docs/17-RISKS.md). Still open: a larger N (30-task scale-up) with a paired design scored by exact McNemar; confirming Gemini's implicit prompt cache on the gateway's streaming path; the stretch scorer/cascade (STEP-18+). (Done since the first cut: the history-aware pacer estimate, commit `70b5635`, and controlled sampling temperature on real runs, `c897ed2`.)
+
+## Project docs
+
+Beyond the design set (start at [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), then `02-HLD` → `05-API-SPEC`, decisions in [`docs/06-DECISIONS.md`](docs/06-DECISIONS.md)):
+
+- **[`docs/INCIDENTS.md`](docs/INCIDENTS.md)** — incident log & postmortems: every bug that cost debugging time, with root cause, fix commit + test, and the guardrail added.
+- **[`docs/CONCEPTS.md`](docs/CONCEPTS.md)** — concept mastery: each idea (retrieval, virtualization, caching, resilience, eval methodology, …) tied to where it lives, why it was chosen, how it was measured, and interview Q&As, plus a cheat sheet.
+- **[`docs/COST-ANALYSIS.md`](docs/COST-ANALYSIS.md)** — money, compute and resources: $0 provider spend, measured API usage, local footprint, and at-scale formulas (prices `TBD`).
+- **[`docs/RESULTS-ANALYSIS.md`](docs/RESULTS-ANALYSIS.md)** — the full results narrative with pre-registered-vs-revised scoring.
 
 ## Reproducing the numbers
 

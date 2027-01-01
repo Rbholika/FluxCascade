@@ -1,6 +1,6 @@
 # 18 · Measurements log
 
-Only measured values go here. One row per published number. The README and resume may cite only this table.
+Only measured values go here. One row per published number. The README and resume may cite only this table. Methodology incidents behind these numbers (warm-cache control, pacing, exclusions, the chars/4 over-count) are cross-referenced by ID in [`INCIDENTS.md`](INCIDENTS.md) §E.
 
 | Date | Metric | Value | N | Mock/real (provider, model) | Scenario | Result file | Commit | Notes |
 |---|---|---|---|---|---|---|---|---|
@@ -80,7 +80,8 @@ Gemini's OpenAI-compat endpoint, `gemini-3.5-flash-lite`, `temperature=0`, non-s
 raw `usage` captured. Gemini's tokenizer counted **31,178** prompt tokens, so our chars/4
 stand-in **over-counted this text by ~28%** (40,000 vs 31,178) — a reminder that chars/4
 is a rough estimator, not a token count (it sets pacing/feasibility margins, not billed
-figures).
+figures). Logged as [INCIDENTS](INCIDENTS.md) E16; the implicit-cache discovery is the
+Findings entry there (mapped at `61523f7`).
 
 | Call | prompt_tokens | prompt_tokens_details.cached_tokens | completion_tokens |
 |---|---|---|---|
