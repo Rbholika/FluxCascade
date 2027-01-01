@@ -137,6 +137,12 @@ the file's actual per-turn tokens:
   multi-turn (walk the grown prompt, as `est_task_turn_tokens` already does for
   feasibility) — harmless today, but it would matter on a tighter-TPM provider.
 
+**Per-turn latency (select, `786ac4b`).** Per-turn latency on Gemini is not explained
+by gateway overhead (no extra upstream calls per turn) or prompt size; it is partly the
+turn mix (full_catalog has many short wrong-tool turns), and the remainder is not
+explainable at row granularity. Per-turn instrumentation + tracing were added for the
+next real run.
+
 **The model claimed a step it never performed; world-state scoring caught it, answer-
 text grading would not (D20).** `per_task / post_deploy_note`: the final answer says
 *"I have checked the deploy manifest and posted a status update to `#deploys`"*, and

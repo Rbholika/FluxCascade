@@ -146,6 +146,8 @@ Gemini completion is measurable for the first time in run `786ac4b` (the thought
 
 M7 is Groq→Ollama `llama3.2:3b`, `2026-12-31_real-failover-tax_195df47.jsonl` (+ `.ollama.log`). The total-latency Δ is confounded by output length at temp 0.8 — the cache component uses prompt-eval time only, and cold/warm are reported separately, never blended ([D27](docs/06-DECISIONS.md)). FluxCascade **does not** preserve a provider's server-side cache across failover; it measures the tax instead ([D2](docs/06-DECISIONS.md)).
 
+Per-turn latency on Gemini is not explained by gateway overhead (no extra upstream calls per turn) or prompt size; it is partly the turn mix (full_catalog has many short wrong-tool turns), and the remainder is not explainable at row granularity. Per-turn instrumentation + tracing were added for the next real run.
+
 <!-- CHECK_NUMBERS:END -->
 
 <details>
