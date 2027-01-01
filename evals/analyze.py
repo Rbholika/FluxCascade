@@ -131,13 +131,29 @@ def _footnote(files: dict[str, Path], rows_by: dict[str, list[dict]]) -> str:
 
 # ---- tables ----------------------------------------------------------------
 
+def _rate_limited_excluded(r: dict) -> bool:
+    """A surviving 429 is excluded ONLY when it is a genuine provider rate limit —
+    i.e. a real upstream (groq/gemini/ollama) with no injected chaos. In a chaos
+    scenario the 429 is the *treatment*: the whole point is that the router must
+    still complete (with_router) or visibly fail (without_router), so those rows
+    must be scored, never dropped. Injected chaos runs on the mock upstream for the
+    agent scenarios; `chaos_injected` is the belt-and-braces flag for any future
+    real run that forces a 429 (the row carries it from STEP-21 on)."""
+    if not r.get("rate_limited"):
+        return False
+    # Keep it (don't exclude) when the 429 was injected: mock upstream, or a row that
+    # explicitly marks injected chaos. Exclude only a genuine real-provider limit.
+    return not (r.get("upstream") == "mock" or r.get("chaos_injected"))
+
+
 def _split(rows: list[dict]) -> tuple[list[dict], int, int]:
-    """(scored rows, excluded count, infeasible count). A 429 that survived the
-    retry, an Ollama ctx_risk turn, a truncated (finish_reason=length) turn, and an
-    infeasible cell are not task failures — they are excluded from M2/M6 and reported
-    as counts (§7.2, §7.5)."""
+    """(scored rows, excluded count, infeasible count). A genuine 429 that survived
+    the retry, an Ollama ctx_risk turn, a truncated (finish_reason=length) turn, and
+    an infeasible cell are not task failures — they are excluded from M2/M6 and
+    reported as counts (§7.2, §7.5). An *injected*-chaos 429 is NOT excluded (it is
+    the treatment) — see _rate_limited_excluded."""
     def _excluded(r: dict) -> bool:
-        return bool(r.get("rate_limited") or r.get("ctx_risk") or r.get("truncated_output"))
+        return bool(_rate_limited_excluded(r) or r.get("ctx_risk") or r.get("truncated_output"))
     scored = [r for r in rows if not _excluded(r) and not r.get("infeasible")]
     excl = sum(1 for r in rows if _excluded(r))
     inf = sum(1 for r in rows if r.get("infeasible"))

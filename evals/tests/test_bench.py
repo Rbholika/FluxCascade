@@ -175,9 +175,27 @@ def test_warmup_query_shares_no_prefix_with_any_task():
 
 def test_analyze_split_excludes_rate_limited_and_infeasible():
     from analyze import _split
-    rows = [{"f1": 1.0, "success": True}, {"rate_limited": True}, {"infeasible": True}]
+    # A genuine provider 429 (real upstream, no injected chaos) is excluded.
+    rows = [{"f1": 1.0, "success": True}, {"rate_limited": True, "upstream": "groq"},
+            {"infeasible": True}]
     scored, rl, inf = _split(rows)
     assert len(scored) == 1 and rl == 1 and inf == 1
+
+
+def test_analyze_split_keeps_injected_chaos_429_but_drops_real_rate_limit():
+    """A 429 is the TREATMENT in a chaos scenario, not a failure to hide: a mock
+    (injected-chaos) rate_limited row is scored, so chaos-429-storm:without_router
+    keeps its full N. A real-upstream rate_limited row is still excluded (a genuine
+    provider limit), and the chaos_injected flag keeps a future real forced-429 row."""
+    from analyze import _split
+    rows = [
+        {"f1": 0.0, "success": True, "rate_limited": True, "upstream": "mock"},   # chaos: keep
+        {"f1": 0.0, "success": False, "rate_limited": True, "upstream": "mock"},  # chaos: keep
+        {"rate_limited": True, "upstream": "groq"},                               # real limit: drop
+        {"rate_limited": True, "upstream": "ollama", "chaos_injected": True},     # forced: keep
+    ]
+    scored, rl, inf = _split(rows)
+    assert len(scored) == 3 and rl == 1 and inf == 0
 
 
 def test_analyze_revised_excludes_pipeline_error_and_cap_truncation():
