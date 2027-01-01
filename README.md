@@ -288,7 +288,7 @@ See [`docs/17-RISKS.md`](docs/17-RISKS.md). Highlights: a history-aware pacer es
 2. Every published file is under `evals/results/published/` and carries `git_sha`, `scenario`, `config_hash`, `seed`, `upstream` and the `synthetic` label. A file's SHA names the exact committed, clean code that produced it (the eval refuses to run on a dirty tree unless `--allow-dirty`, which stamps the rows and filename `dirty`).
 3. `python evals/analyze.py --markdown` regenerates the tables; `python scripts/check_numbers.py` asserts every hand-cited README number is in `docs/18-MEASUREMENTS-LOG.md`.
 
-> **Reproducibility TODO:** compose images are currently pinned by **tag** (`paradedb/paradedb:0.28.4-pg18`, `redis:7.4`, `jaegertracing/jaeger:2.23.0`). Pin them by **digest** (`image@sha256:…`) for byte-reproducible infra (T7); the digests must be read from a `docker pull` / `docker manifest inspect`, not guessed.
+> **Infra images are pinned by digest** (`tag@sha256:…`) for byte-reproducible infra: `paradedb/paradedb:0.28.4-pg18@sha256:b02c2d1c…`, `redis:7.4@sha256:19f8c410…`, `jaegertracing/jaeger:2.23.0@sha256:38238299…`. The digests come from `docker image inspect` on the locally pulled images; the tag is kept alongside the digest for readability. `FLUX_PG_IMAGE` can override the Postgres image.
 
 ## Repository layout
 

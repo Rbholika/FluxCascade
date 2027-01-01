@@ -21,7 +21,7 @@ name: fluxcascade
 services:
   postgres:
     # Override via FLUX_PG_IMAGE; pinned default so a fresh clone is reproducible.
-    image: ${FLUX_PG_IMAGE:-paradedb/paradedb:0.28.4-pg18}
+    image: ${FLUX_PG_IMAGE:-paradedb/paradedb:0.28.4-pg18@sha256:b02c2d1c725da4332d2973e6db2494683686e850f400c1a0cea11eeea7054b37}
     profiles: ["core"]
     environment:
       POSTGRES_USER: flux
@@ -44,7 +44,7 @@ services:
       start_period: 20s
 
   redis:
-    image: redis:7.4
+    image: redis:7.4@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669
     profiles: ["core"]
     command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
     ports:
@@ -59,7 +59,7 @@ services:
       retries: 12
 
   jaeger:
-    image: jaegertracing/jaeger:2.23.0
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
     profiles: ["obs"]
     ports:
       - "127.0.0.1:16686:16686"   # web UI
