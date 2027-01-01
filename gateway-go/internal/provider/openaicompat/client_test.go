@@ -148,8 +148,10 @@ func TestStreamUpstream5xx(t *testing.T) {
 }
 
 func TestStream4xxNotFailover(t *testing.T) {
+	// Upstream returns an OpenAI/Gemini-shaped error body on a 400.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"Function call is missing a thought_signature","code":400}}`))
 	}))
 	defer srv.Close()
 
@@ -161,6 +163,21 @@ func TestStream4xxNotFailover(t *testing.T) {
 	// A 4xx is the request's fault: it must NOT look like a failover case.
 	if errors.Is(err, provider.ErrUpstream) || errors.Is(err, provider.ErrRateLimited) {
 		t.Errorf("4xx misclassified as a provider failure: %v", err)
+	}
+	// It is a RejectedError carrying the upstream status + message, so the gateway
+	// can return the real 4xx and the provider's reason (not a blanket 503).
+	if !errors.Is(err, provider.ErrRejected) {
+		t.Errorf("err = %v, want ErrRejected", err)
+	}
+	var rej *provider.RejectedError
+	if !errors.As(err, &rej) {
+		t.Fatalf("err = %v, want *RejectedError", err)
+	}
+	if rej.Status != http.StatusBadRequest {
+		t.Errorf("Status = %d, want 400", rej.Status)
+	}
+	if rej.Message != "Function call is missing a thought_signature" {
+		t.Errorf("Message = %q, want the upstream error message", rej.Message)
 	}
 }
 

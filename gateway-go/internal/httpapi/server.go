@@ -8,6 +8,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/config"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/deref"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/offload"
+	"github.com/Rbholika/FluxCascade/gateway-go/internal/provider"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/router"
 	"github.com/Rbholika/FluxCascade/gateway-go/internal/toolsel"
 )
@@ -149,4 +151,43 @@ type errorDetail struct {
 // (OpenAI vs Anthropic); that shaping arrives with the transpilers (STEP-12).
 func (s *Server) writeError(w http.ResponseWriter, status int, fluxCode, msg string) {
 	writeJSON(w, status, errorEnvelope{Error: errorDetail{Message: msg, Type: "flux_error", FluxCode: fluxCode}})
+}
+
+// writeRouteError maps a pre-first-byte router failure to a client response. A
+// client-fault 4xx (provider.RejectedError) is returned with the upstream's OWN
+// status and reason, so a bad request (e.g. Gemini's "missing thought_signature"
+// 400) is not masked as a 503 all_providers_failed (STEP-13: a 4xx is not a
+// failover/breaker case). Anything else is a genuine all-providers-failed 503. The
+// upstream message reaches the client only; callers log status + attempts, never
+// the message (gateway-go CLAUDE.md: no bodies in logs).
+func (s *Server) writeRouteError(w http.ResponseWriter, err error, attempts string) {
+	if st, msg, ok := rejected(err); ok {
+		s.writeError(w, st, "upstream_rejected", msg)
+		return
+	}
+	s.writeError(w, http.StatusServiceUnavailable, "all_providers_failed", "all providers failed: "+attempts)
+}
+
+// rejectedStatus returns the upstream 4xx carried by a RejectedError, or 0.
+func rejectedStatus(err error) int {
+	var rej *provider.RejectedError
+	if errors.As(err, &rej) {
+		return rej.Status
+	}
+	return 0
+}
+
+// rejected returns (status, client-safe message, true) when err is a client-fault
+// 4xx rejection, else (0, "", false). Lets format-specific handlers surface the
+// real status without importing provider/errors themselves.
+func rejected(err error) (int, string, bool) {
+	var rej *provider.RejectedError
+	if !errors.As(err, &rej) {
+		return 0, "", false
+	}
+	msg := rej.Message
+	if msg == "" {
+		msg = "upstream rejected the request"
+	}
+	return rej.Status, msg, true
 }

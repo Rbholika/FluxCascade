@@ -17,6 +17,8 @@ evals/results/*.jsonl
 evals/results/*.csv
 !evals/results/.gitkeep
 !evals/results/published/
+# Per-condition gateway logs kept for debugging real runs (never committed).
+evals/results/logs/
 # Model caches
 .fastembed_cache/
 # OS / editors

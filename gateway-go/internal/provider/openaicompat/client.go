@@ -8,9 +8,12 @@ package openaicompat
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -99,11 +102,39 @@ func (c *Client) Stream(ctx context.Context, req *canonical.Request) (provider.E
 		return nil, fmt.Errorf("%w: status %d", provider.ErrUpstream, resp.StatusCode)
 	case resp.StatusCode != http.StatusOK:
 		// A 4xx is the request's fault, not the provider's: not a failover case.
+		// Carry the upstream status + its error message so the gateway can return
+		// the real 4xx (and the provider's reason, e.g. a missing-field message)
+		// to the client instead of a blanket 503. We read a bounded slice of the
+		// body and never log it (gateway-go CLAUDE.md: no bodies in logs).
+		msg := readUpstreamError(resp.Body)
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("upstream rejected request with status %d", resp.StatusCode)
+		return nil, provider.NewRejected(resp.StatusCode, msg)
 	}
 
 	return openai.DecodeStream(resp.Body), nil
+}
+
+// maxErrorBody bounds how much of a non-200 body we read for the error message, so
+// a large/hostile error page can't blow up memory. OpenAI-format errors are tiny.
+const maxErrorBody = 8 << 10 // 8 KiB
+
+// readUpstreamError extracts a short human message from a non-200 body. It expects
+// the OpenAI/Gemini error shape {"error":{"message":"..."}} and falls back to the
+// trimmed raw text. Returns "" if the body is empty/unreadable.
+func readUpstreamError(body io.Reader) string {
+	b, _ := io.ReadAll(io.LimitReader(body, maxErrorBody))
+	if len(b) == 0 {
+		return ""
+	}
+	var env struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(b, &env); err == nil && env.Error.Message != "" {
+		return env.Error.Message
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // recordRateLimitHeaders copies Groq's rate-limit headers onto the active span

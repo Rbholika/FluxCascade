@@ -37,7 +37,35 @@ type EventStream interface {
 var (
 	ErrRateLimited = errors.New("rate limited")   // provider returned 429
 	ErrUpstream    = errors.New("upstream error") // 5xx or connection failure
+	ErrRejected    = errors.New("upstream rejected request")
 )
+
+// RejectedError is a client-fault (4xx) upstream rejection: the request itself was
+// bad (e.g. a missing required field), so the router neither trips the breaker nor
+// fails over — punishing a healthy provider for a bad request would be wrong
+// (STEP-13, Defend-it). It carries the upstream status and a short, bounded
+// upstream message so the gateway can return the REAL 4xx (and the provider's own
+// reason) to the client instead of a blanket 503. It unwraps to ErrRejected.
+type RejectedError struct {
+	Status  int    // upstream HTTP status (e.g. 400)
+	Message string // upstream error message, bounded; caller must not log it
+}
+
+func (e *RejectedError) Error() string {
+	if e.Message != "" {
+		return fmt.Sprintf("upstream rejected request with status %d: %s", e.Status, e.Message)
+	}
+	return fmt.Sprintf("upstream rejected request with status %d", e.Status)
+}
+
+// Unwrap returns ErrRejected so errors.Is matches the sentinel (and isBreakerFailure
+// keeps returning false for it: a 4xx is not a failover case).
+func (e *RejectedError) Unwrap() error { return ErrRejected }
+
+// NewRejected builds a RejectedError.
+func NewRejected(status int, message string) *RejectedError {
+	return &RejectedError{Status: status, Message: message}
+}
 
 // RateLimitError carries the Retry-After hint from a 429 so the breaker can set
 // its cooldown to at least that long (D23). It unwraps to ErrRateLimited, so

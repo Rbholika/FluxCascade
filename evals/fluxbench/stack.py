@@ -81,18 +81,32 @@ class MockServer:
 
 
 class GatewayStack:
-    """A gateway process for one scenario condition (env = base + condition)."""
+    """A gateway process for one scenario condition (env = base + condition).
 
-    def __init__(self, env: dict, base_url: str = "http://127.0.0.1:8080"):
+    When `log_path` is given, the gateway's JSON logs (stdout+stderr) are kept
+    there instead of discarded, so an upstream failure in a real run is debuggable
+    afterwards (per-condition). The gateway never logs request bodies or keys
+    (gateway-go CLAUDE.md), so the file is safe to keep; the dir is gitignored.
+    """
+
+    def __init__(self, env: dict, base_url: str = "http://127.0.0.1:8080",
+                 log_path: Path | str | None = None):
         self.env = env
         self.base_url = base_url
+        self.log_path = Path(log_path) if log_path else None
         self.proc: subprocess.Popen | None = None
+        self._log = None
 
     def __enter__(self) -> Self:
         gw, _ = build_binaries()
         env = {**os.environ, "FLUX_API_KEYS": API_KEYS, **self.env}
-        self.proc = subprocess.Popen([str(gw)], env=env,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if self.log_path is not None:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log = self.log_path.open("w", encoding="utf-8")
+            out = err = self._log
+        else:
+            out = err = subprocess.DEVNULL
+        self.proc = subprocess.Popen([str(gw)], env=env, stdout=out, stderr=err)
         if not _wait(f"{self.base_url}/readyz", timeout=25.0):
             self.__exit__(None, None, None)
             raise RuntimeError("gateway did not become ready (infra/retrieval up? ports free?)")
@@ -104,3 +118,6 @@ class GatewayStack:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self.proc.wait(timeout=5)
             self.proc = None
+        if self._log:
+            self._log.close()
+            self._log = None

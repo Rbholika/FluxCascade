@@ -97,13 +97,53 @@ executed against the mock registry without rejection. The only harness-side fact
 were (b) the cap-detector gap and (c) strict literal `answer_contains`; both are now
 addressed without touching the pre-registered numbers.
 
-**Gemini follow-up-turn caveat (investigated in commit 3).** All 12 select rows
-errored: 11 returned `503 "all providers failed: gemini:rejected"` on the follow-up
-turn (after the tool result was sent back), 1 was the empty body in (a). The F1
-values are valid **turn-1 selection snapshots** (captured before the 503); no task
-completed on Gemini. It hits both conditions equally, so the selection comparison is
-unbiased, but the Gemini multi-turn/tool-result path is broken and is tracked for a
-fix.
+## Gemini follow-up-turn 503 (investigation, commit 3)
+All 12 select rows errored: 11 returned `503 "all providers failed: gemini:rejected"`
+on the follow-up turn (after the tool result was sent back), 1 was the empty body in
+(a). The F1 values are valid **turn-1 selection snapshots** (captured before the
+503); no task completed on Gemini. It hits both conditions equally, so the selection
+comparison is unbiased, but the Gemini multi-turn/tool-result path was broken.
+
+**a) Was the upstream body captured?** No. The gateway never logs request/upstream
+bodies (gateway-go CLAUDE.md), and the bench sent gateway stdout to `DEVNULL`, so
+the run kept no upstream error body. Fixed going forward: `GatewayStack` now writes
+the gateway's JSON logs per condition to `evals/results/logs/` (gitignored), so a
+future failure is debuggable. To see the raw upstream response now, run the repro
+script `evals/scripts/gemini_multiturn_repro.py` yourself (it reads `GEMINI_API_KEY`
+from your env; Claude never reads `.env`) — it sends a tool-call turn then a
+tool-result turn straight to Gemini's OpenAI-compat endpoint and prints both raw
+responses.
+
+**b) Hypothesis — thought signatures (verified against the docs, not implemented).**
+`gemini-3.5-flash-lite` is a Gemini 3 model, and per
+[ai.google.dev/gemini-api/docs/thought-signatures](https://ai.google.dev/gemini-api/docs/thought-signatures)
+Gemini 3/4 **require** the `thoughtSignature` from the first `functionCall` to be
+echoed back on a follow-up turn: *"you must pass back thought signatures during
+function calling, otherwise you will get a validation error (4xx status code)"* and
+*"if you omit a thought_signature for the first functionCall part in any step of the
+current turn, the request will fail with a 400 error."* Our gateway drops it on the
+assistant tool-call message, which matches the observed failure. The OpenAI-compat
+page ([ai.google.dev/gemini-api/docs/openai](https://ai.google.dev/gemini-api/docs/openai))
+says Gemini 3 *"supports OpenAI compatibility for thought signatures in chat
+completion APIs"* but **does not name the OpenAI-format field**, and shows only
+native-format (`thoughtSignature` on a `functionCall` part) examples. Per CLAUDE.md
+rule 2 (never invent an external API field) the passthrough is **not** implemented
+yet: the repro script prints turn 1's assistant-message / `tool_calls` keys to
+reveal the real field, and once observed the fix is to carry that field through
+`canonical → openaicompat` on the assistant tool-call message as an opaque,
+provider-scoped passthrough, with a golden test (response-with-signature → next
+request echoes it). Tracked, not guessed.
+
+**c) 4xx must reach the client as 4xx (fixed).** The root cause of the *`503`* label
+was the gateway, not the model: `openaicompat` discarded the upstream body and the
+handler collapsed every pre-first-byte failure to `503 all_providers_failed`, even a
+4xx. The router already treats a 4xx as not-a-breaker-failure (STEP-13); now the
+provider returns a typed `provider.RejectedError{Status, Message}` carrying the
+upstream status + reason, and the handlers (`/v1/chat/completions` and `/v1/messages`)
+return that real 4xx with the upstream message (`flux_code: upstream_rejected`),
+never a blanket 503. So once quotas reset, a re-run will show Gemini's actual 400
+text (e.g. the missing-`thought_signature` message) in the result rows instead of
+`gemini:rejected`.
 
 ## Limitations
 - **N = 6 tasks.** Every rate has a wide 95% Wilson interval; treat all of these as

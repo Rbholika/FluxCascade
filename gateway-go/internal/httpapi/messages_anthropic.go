@@ -67,6 +67,13 @@ func (s *Server) serveMessagesWithLoop(r *http.Request, w http.ResponseWriter, p
 	res, err := s.loop.Run(ctx, req, s.rtr, onFirst, forward, searchFn)
 	if err != nil {
 		if !headersWritten {
+			// A 4xx client fault (e.g. a provider rejected the request) reaches the
+			// client as that 4xx + the upstream reason, not a blanket 503 overloaded
+			// (STEP-13: a 4xx is not a failover case). Message to the client only.
+			if st, msg, ok := rejected(err); ok {
+				s.writeAnthropicError(w, st, anthErrorType(st), msg)
+				return
+			}
 			s.writeAnthropicError(w, http.StatusServiceUnavailable, "overloaded_error", "all providers failed: "+res.First.Attempts)
 			return
 		}

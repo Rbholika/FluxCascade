@@ -23,14 +23,18 @@ import (
 
 // fakeProvider is a scripted upstream for handler tests.
 type fakeProvider struct {
-	name   string
-	events []canonical.Event
-	block  bool // after scripted events, block until ctx is cancelled
+	name      string
+	events    []canonical.Event
+	block     bool  // after scripted events, block until ctx is cancelled
+	streamErr error // if set, Stream returns this before any event (a failover candidate / rejection)
 }
 
 func (f *fakeProvider) Name() string               { return f.name }
 func (f *fakeProvider) Wire() canonical.WireFormat { return canonical.WireOpenAI }
 func (f *fakeProvider) Stream(context.Context, *canonical.Request) (provider.EventStream, error) {
+	if f.streamErr != nil {
+		return nil, f.streamErr
+	}
 	return &fakeStream{events: f.events, block: f.block}, nil
 }
 
@@ -104,6 +108,31 @@ func TestChatStreamHeadersAndBody(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, `"content":"hi"`) || !strings.Contains(body, "[DONE]") {
 		t.Errorf("stream body missing token or [DONE]:\n%s", body)
+	}
+}
+
+func TestChatUpstream4xxReachesClientAsThat4xx(t *testing.T) {
+	// The single provider rejects the request with a 400 + a reason (e.g. Gemini's
+	// missing-thought_signature). The client must see that 400 and the reason, NOT
+	// a blanket 503 all_providers_failed (STEP-13: a 4xx is not a failover case).
+	p := &fakeProvider{name: "gemini",
+		streamErr: provider.NewRejected(http.StatusBadRequest, "Function call is missing a thought_signature")}
+	s := chatServer(t, p)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, chatRequest(false))
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (got body: %s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "thought_signature") {
+		t.Errorf("client response missing the upstream reason:\n%s", body)
+	}
+	if strings.Contains(body, "all_providers_failed") {
+		t.Errorf("a 4xx was masked as all_providers_failed:\n%s", body)
+	}
+	if !strings.Contains(body, "upstream_rejected") {
+		t.Errorf("expected flux_code upstream_rejected:\n%s", body)
 	}
 }
 

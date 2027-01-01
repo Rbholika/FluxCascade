@@ -54,12 +54,14 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// Legacy single-shot path (no deref loop wired, e.g. passthrough tests).
 	es, result, err := s.rtr.Route(r.Context(), req)
 	if err != nil {
-		s.log.Warn("all providers failed",
+		// Log status + attempts only; the upstream message goes to the client via
+		// writeRouteError, never to the log (no bodies in logs).
+		s.log.Warn("route failed",
 			"request_id", RequestIDFrom(r.Context()),
 			"attempts", result.Attempts,
-			"err", err.Error(),
+			"rejected_status", rejectedStatus(err),
 		)
-		s.writeError(w, http.StatusServiceUnavailable, "all_providers_failed", "all providers failed: "+result.Attempts)
+		s.writeRouteError(w, err, result.Attempts)
 		return
 	}
 	defer es.Close()
@@ -116,9 +118,11 @@ func (s *Server) serveWithLoop(r *http.Request, w http.ResponseWriter, pr *prepR
 	res, err := s.loop.Run(ctx, req, s.rtr, onFirst, forward, searchFn)
 	if err != nil {
 		if !headersWritten {
-			// Hop-0 failure: nothing sent yet, so a clean 503.
-			s.log.Warn("all providers failed", "request_id", RequestIDFrom(ctx), "attempts", res.First.Attempts, "err", err.Error())
-			s.writeError(w, http.StatusServiceUnavailable, "all_providers_failed", "all providers failed: "+res.First.Attempts)
+			// Hop-0 failure: nothing sent yet, so a clean status. A 4xx client
+			// fault reaches the client as that 4xx + the upstream reason; anything
+			// else is a 503 all_providers_failed. Message goes to the client only.
+			s.log.Warn("route failed", "request_id", RequestIDFrom(ctx), "attempts", res.First.Attempts, "rejected_status", rejectedStatus(err))
+			s.writeRouteError(w, err, res.First.Attempts)
 			return
 		}
 		// Mid-stream failure after the body started: no failover (D11).

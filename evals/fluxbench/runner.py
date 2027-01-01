@@ -13,6 +13,7 @@ import secrets
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import budget, results, scenarios
 from .agent.catalog_tools import full_candidate_tools
@@ -26,6 +27,15 @@ from .scenarios import (
 from .stack import GatewayStack, MockServer
 
 BASE_URL = "http://127.0.0.1:8080"
+
+# Per-condition gateway logs land here (gitignored), so an upstream failure in a
+# real run (e.g. a Gemini 4xx) is debuggable after the fact. The gateway never
+# logs request bodies or keys (gateway-go CLAUDE.md), so these are safe to keep.
+LOGS_DIR = Path(__file__).resolve().parents[1] / "results" / "logs"
+
+
+def _gw_log(scenario: str, condition: str) -> Path:
+    return LOGS_DIR / f"{scenario}_{condition}.log"
 
 
 @dataclass
@@ -54,7 +64,7 @@ def run_agent_scenario(scn: Scenario, sha: str, ts: str, dirty: bool) -> Scenari
     rows: list[dict] = []
     with MockServer(TASKS_DIR):
         for cond in scn.conditions:
-            with GatewayStack(_condition_env(scn, cond), BASE_URL):
+            with GatewayStack(_condition_env(scn, cond), BASE_URL, log_path=_gw_log(scn.name, cond.name)):
                 for task in tasks:
                     key = ROLE_KEYS[task.role]
                     for _ in range(scn.repeats):
@@ -83,7 +93,7 @@ def run_failover_tax(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioR
 
     def one_turn(env: dict, task) -> dict:
         key = ROLE_KEYS[task.role]
-        with GatewayStack(env, BASE_URL), GatewayClient(BASE_URL, key) as client:
+        with GatewayStack(env, BASE_URL, log_path=_gw_log(scn.name, task.id)), GatewayClient(BASE_URL, key) as client:
             sid = f"s-{task.id}-fotax"
             res = client.chat(
                 [{"role": "user", "content": f"{task.user} [fluxbench:{task.id}]"}],
@@ -203,7 +213,7 @@ def run_real_agent(scn: Scenario, sha: str, ts: str, dirty: bool) -> ScenarioRes
         k = int(cond.env.get("FLUX_RETRIEVE_K", budget.DEFAULT_K))
         offload_on, thr = budget.offload_params(cond.env)
         est = budget.est_prompt_tokens(cond.strategy, k) + 80  # strategy-aware per-turn (+ system/user)
-        with GatewayStack(_real_env(scn, cond), BASE_URL):
+        with GatewayStack(_real_env(scn, cond), BASE_URL, log_path=_gw_log(scn.name, cond.name)):
             for task in tasks:
                 ok, reason, _ = budget.feasibility_task(task, cond.strategy, scn.provider, scn.model,
                                                         k, offload_on=offload_on, threshold=thr, reserve=mt)
@@ -280,7 +290,7 @@ def run_real_failover_tax(scn: Scenario, sha: str, ts: str, dirty: bool) -> Scen
     rows: list[dict] = []
 
     def one_turn(env: dict, *, user_text: str, role: str, sid: str, prefix: str) -> dict:
-        with GatewayStack(env, BASE_URL), GatewayClient(BASE_URL, ROLE_KEYS[role], pacer=pacer) as client:
+        with GatewayStack(env, BASE_URL, log_path=_gw_log(scn.name, sid)), GatewayClient(BASE_URL, ROLE_KEYS[role], pacer=pacer) as client:
             res = client.chat(
                 [{"role": "system", "content": prefix + SYSTEM_PROMPT},
                  {"role": "user", "content": user_text}],
