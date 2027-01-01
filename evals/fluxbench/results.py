@@ -68,7 +68,8 @@ def result_row(run: TaskRun, *, scenario: str, cfg_hash: str, seed: int, sha: st
         # attempts — the row-level token totals are task SUMS and can't be.
         "per_turn": {"output_tokens": run.output_tokens_per_turn,
                      "deref_hops": run.deref_hops_per_turn,
-                     "upstream_calls": run.upstream_calls_per_turn},
+                     "upstream_calls": run.upstream_calls_per_turn,
+                     "tool_calls": run.tool_calls_per_turn},  # {name, arguments} per call
         "failover": {"happened": run.failover_happened, "from": None, "to": run.failover_to,
                      "backup_cache": backup_cache,
                      "tax": {"tokens": 0, "ms": 0, "usd": None, "dropped_blocks": 0}},

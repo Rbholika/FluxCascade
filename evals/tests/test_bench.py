@@ -274,7 +274,10 @@ def test_result_row_records_per_turn_and_chaos_injected():
                   prefix_changes=0, offloaded_bytes=0, deref_hops=1, failover_happened=False,
                   failover_to=None, latency_ms_per_turn=[3.0, 4.0], errors=[], tool_calls_made=["x"],
                   output_tokens_per_turn=[5, 7], deref_hops_per_turn=[0, 1],
-                  upstream_calls_per_turn=[1, 2])
+                  upstream_calls_per_turn=[1, 2],
+                  tool_calls_per_turn=[[{"name": "slack__slack_post_message",
+                                         "arguments": {"channel": "#deploys", "text": "canary ok"}}],
+                                       []])
     row = results.result_row(run, scenario="chaos-429-storm", cfg_hash="sha256-abc", seed=42,
                              sha="deadbee", ts="2026-12-31T00:00:00+00:00",
                              condition="without_router", chaos_injected=True)
@@ -282,6 +285,10 @@ def test_result_row_records_per_turn_and_chaos_injected():
     assert len(pt["output_tokens"]) == row["turns"] == len(row["latency_ms"]["p_turn"])
     assert pt["output_tokens"] == [5, 7] and pt["deref_hops"] == [0, 1]
     assert pt["upstream_calls"] == [1, 2]
+    # Tool-call ARGUMENTS are captured per call (Phase 2a): a failed side-effect
+    # assertion (wrong channel/text) is now auditable straight from the row.
+    assert pt["tool_calls"][0][0]["arguments"]["channel"] == "#deploys"
+    assert pt["tool_calls"][1] == []
     assert row["chaos_injected"] is True
 
 

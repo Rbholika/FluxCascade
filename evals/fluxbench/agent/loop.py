@@ -95,6 +95,11 @@ class TaskRun:
     output_tokens_per_turn: list[int] = field(default_factory=list)
     deref_hops_per_turn: list[int] = field(default_factory=list)
     upstream_calls_per_turn: list[int] = field(default_factory=list)
+    # The tool calls the model made each turn, WITH arguments, in call order (STEP-21).
+    # tool_calls_made keeps only names; this captures the args too, so a failed
+    # side-effect assertion (e.g. a slack post to the wrong channel) is auditable from
+    # the row. Synthetic data only — never run against real user content.
+    tool_calls_per_turn: list[list[dict]] = field(default_factory=list)
 
 
 # ---- scoring ---------------------------------------------------------------
@@ -169,6 +174,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
     out_per_turn: list[int] = []      # completion tokens for THIS turn (not the task sum)
     deref_per_turn: list[int] = []    # deref hops the gateway did for THIS turn
     ucalls_per_turn: list[int] = []   # upstream attempts the gateway made for THIS turn
+    calls_per_turn: list[list[dict]] = []  # {name, arguments} the model called THIS turn
     in_tok = out_tok = cached_tok = 0
     tools_sent = offloaded = deref = 0
     prefix_changes = 0
@@ -193,6 +199,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         out_per_turn.append(int(res.usage.get("completion_tokens", 0) or 0))
         deref_per_turn.append(_int(h.get("deref_hops")))
         ucalls_per_turn.append(_attempt_count(h.get("attempts")))
+        calls_per_turn.append([{"name": tc.name, "arguments": tc.arguments} for tc in res.tool_calls])
         # Runtime Ollama context guard: if the backup served this turn and the
         # prompt alone left no room for the completion (prompt > ctx - max_tokens),
         # the turn is at risk of silent truncation — flag it, excluded from scoring.
@@ -273,7 +280,7 @@ def run_task(client: GatewayClient, task: Task, *, strategy: str, upstream: str,
         ctx_risk=ctx_risk, truncated_output=truncated_output,
         answer=answer, assertion_results=assertion_results,
         output_tokens_per_turn=out_per_turn, deref_hops_per_turn=deref_per_turn,
-        upstream_calls_per_turn=ucalls_per_turn,
+        upstream_calls_per_turn=ucalls_per_turn, tool_calls_per_turn=calls_per_turn,
     )
 
 

@@ -152,9 +152,12 @@ deploy manifest" claim is unsupported — `tool_called: filesystem__read_file`
 **failed**. It *did* call `slack__slack_post_message` (along with
 `gitforge__upload_files` / `sourcebin__provision_or_update_blob`), so a post happened;
 the `message_posted` assertion still **failed** because the post did not match the
-expected channel/content (`#deploys` containing "canary"). The row stores tool-call
-*names* only — the posted message's args are **not recorded** — so we can't show what
-was posted, only that it didn't satisfy the assertion. Net: F1 0.40, `success=False`.
+expected channel/content (`#deploys` containing "canary"). The `786ac4b` row stores
+tool-call *names* only — the posted message's args are **not recorded** there — so for
+that run we can't show what was posted, only that it didn't satisfy the assertion. (From
+STEP-21 on, per-call arguments **are** recorded in `row.per_turn.tool_calls`, so a
+future run makes exactly this case auditable; the `786ac4b` row predates it.) Net: F1
+0.40, `success=False`.
 Answer-text grading would have scored the manifest claim a success; deterministic,
 side-effect-based scoring (the tool-call and world-state assertions) caught it. This
 is the concrete case for deterministic scoring over an answer-text or LLM judge (D20).
