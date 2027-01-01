@@ -96,9 +96,10 @@ func (s *stream) Next(ctx context.Context) (canonical.Event, error) {
 		if chunk.Usage != nil {
 			s.flush() // in case finish_reason never arrived before usage
 			s.ready = append(s.ready, canonical.Event{Type: canonical.EventUsage, Usage: &canonical.Usage{
-				InputTokens:  chunk.Usage.PromptTokens,
-				OutputTokens: chunk.Usage.CompletionTokens,
-				Model:        chunk.Model,
+				InputTokens:       chunk.Usage.PromptTokens,
+				OutputTokens:      chunk.Usage.CompletionTokens,
+				CachedInputTokens: cachedTokens(chunk.Usage),
+				Model:             chunk.Model,
 			}})
 		}
 		if ev, ok := s.pop(); ok {
@@ -190,6 +191,7 @@ func EncodeEvent(ev canonical.Event, id, model string) ([]byte, error) {
 			u.PromptTokens = ev.Usage.InputTokens
 			u.CompletionTokens = ev.Usage.OutputTokens
 			u.TotalTokens = ev.Usage.InputTokens + ev.Usage.OutputTokens
+			u.CachedInputTokens = ev.Usage.CachedInputTokens
 		}
 		return sseData(Chunk{
 			ID: id, Object: "chat.completion.chunk", Model: model,
@@ -226,4 +228,14 @@ func sseData(v any) ([]byte, error) {
 	}
 	out := append([]byte("data: "), b...)
 	return append(out, '\n', '\n'), nil
+}
+
+// cachedTokens reads the implicit prompt-cache hit count from an upstream usage
+// (usage.prompt_tokens_details.cached_tokens), 0 when the provider omits it. Observed
+// populated by Gemini's OpenAI-compat endpoint on a repeated prompt (docs/18, V7).
+func cachedTokens(u *Usage) int {
+	if u != nil && u.PromptTokensDetails != nil {
+		return u.PromptTokensDetails.CachedTokens
+	}
+	return 0
 }

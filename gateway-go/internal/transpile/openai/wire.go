@@ -13,16 +13,16 @@ import "encoding/json"
 
 // ChatRequest is the subset of POST /v1/chat/completions we send/accept.
 type ChatRequest struct {
-	Model         string          `json:"model"`
-	Messages      []ChatMessage   `json:"messages"`
-	Tools         []Tool          `json:"tools,omitempty"`
-	ToolChoice    json.RawMessage `json:"tool_choice,omitempty"`
-	Stream        bool            `json:"stream,omitempty"`
-	MaxTokens     *int            `json:"max_tokens,omitempty"`
+	Model      string          `json:"model"`
+	Messages   []ChatMessage   `json:"messages"`
+	Tools      []Tool          `json:"tools,omitempty"`
+	ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
+	Stream     bool            `json:"stream,omitempty"`
+	MaxTokens  *int            `json:"max_tokens,omitempty"`
 	// Sampling temperature, carried through unchanged. VERIFY V7 (request body
 	// `temperature`): https://platform.openai.com/docs/api-reference/chat
-	Temperature   *float64        `json:"temperature,omitempty"`
-	StreamOptions *StreamOptions  `json:"stream_options,omitempty"`
+	Temperature   *float64       `json:"temperature,omitempty"`
+	StreamOptions *StreamOptions `json:"stream_options,omitempty"`
 }
 
 // Tool is the OpenAI function-tool shape: {"type":"function","function":{...}}.
@@ -82,11 +82,24 @@ type StreamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitempty"`
 }
 
-// Usage mirrors the OpenAI usage object.
+// Usage mirrors the OpenAI usage object. PromptTokensDetails.CachedTokens is the
+// implicit prompt-cache hit count: OBSERVED from Gemini's OpenAI-compat endpoint on a
+// repeated ~40k prompt (call 2 reported prompt_tokens_details.cached_tokens=29132 of
+// prompt_tokens=31178; call 1 had no details) — see docs/18. Field shape per VERIFY V7
+// (usage object): https://platform.openai.com/docs/api-reference/chat/object
+// CachedInputTokens is the gateway's own client-facing field (the reference agent reads
+// `cached_input_tokens`); it is set only when building the client response.
 type Usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens        int                  `json:"prompt_tokens"`
+	CompletionTokens    int                  `json:"completion_tokens"`
+	TotalTokens         int                  `json:"total_tokens"`
+	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
+	CachedInputTokens   int                  `json:"cached_input_tokens,omitempty"`
+}
+
+// PromptTokensDetails carries the cached-prompt-token breakdown of an upstream usage.
+type PromptTokensDetails struct {
+	CachedTokens int `json:"cached_tokens"`
 }
 
 // Delta is the incremental content on a streaming choice.

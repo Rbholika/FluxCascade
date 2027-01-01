@@ -64,3 +64,25 @@ from a `make loadgen` run; do not estimate.**
 | TBD | gateway overhead — passthrough | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 50 | TBD | local mock, laptop | TBD (loadgen) |
 | TBD | gateway overhead — per_task | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 25 | TBD | local mock, laptop | TBD (loadgen) |
 | TBD | gateway overhead — per_task | TBD (loadgen) | TBD (loadgen) | TBD (loadgen) | 50 | TBD | local mock, laptop | TBD (loadgen) |
+
+## Gemini implicit prompt caching (OpenAI-compat, observed)
+
+Manual probe (`evals/scripts/gemini_multiturn_repro.py --cache-probe`, 2027-01-01): the
+SAME ~40k-char/≈31k-token prompt (`temperature=0`) sent twice to Gemini's OpenAI-compat
+endpoint, `gemini-3.5-flash-lite`, non-streaming, raw `usage` captured.
+
+| Call | prompt_tokens | prompt_tokens_details.cached_tokens | completion_tokens |
+|---|---|---|---|
+| 1 (cold) | 31178 | (field absent → 0) | 1 |
+| 2 (repeat) | 31178 | 29132 | 1 |
+
+**Observed:** Gemini **does** report implicit prompt caching over the OpenAI-compat
+endpoint — the second identical call reported `usage.prompt_tokens_details.cached_tokens
+= 29132` of 31178 prompt tokens (≈93%); the first had no `prompt_tokens_details`. No
+cache was requested or configured; it is implicit. Field shape per V7 (usage object,
+https://platform.openai.com/docs/api-reference/chat/object). The gateway now maps
+`prompt_tokens_details.cached_tokens` → `cached_input_tokens` (transpile/openai), which
+the reference agent already records per row. **Caveat:** this probe was non-streaming and
+direct to Gemini; the gateway forces streaming upstream, so a gateway run is needed to
+confirm Gemini's streaming usage chunk carries the same field before citing a cached
+number from a bench row (no such number is claimed here beyond this probe observation).

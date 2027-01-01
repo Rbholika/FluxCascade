@@ -177,7 +177,7 @@ func (s *Server) serveWithLoop(r *http.Request, w http.ResponseWriter, pr *prepR
 		Choices: []openai.RespChoice{{Index: 0, Message: msg, FinishReason: finish}},
 	}
 	if usage != nil {
-		resp.Usage = openai.Usage{PromptTokens: usage.InputTokens, CompletionTokens: usage.OutputTokens, TotalTokens: usage.InputTokens + usage.OutputTokens}
+		resp.Usage = openai.Usage{PromptTokens: usage.InputTokens, CompletionTokens: usage.OutputTokens, TotalTokens: usage.InputTokens + usage.OutputTokens, CachedInputTokens: usage.CachedInputTokens}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -233,7 +233,7 @@ func (s *Server) completeToOpenAIClient(ctx context.Context, w http.ResponseWrit
 		Choices: []openai.RespChoice{{Index: 0, Message: openai.ChatMessage{Role: "assistant", Content: content}, FinishReason: "stop"}},
 	}
 	if usage != nil {
-		resp.Usage = openai.Usage{PromptTokens: usage.InputTokens, CompletionTokens: usage.OutputTokens, TotalTokens: usage.InputTokens + usage.OutputTokens}
+		resp.Usage = openai.Usage{PromptTokens: usage.InputTokens, CompletionTokens: usage.OutputTokens, TotalTokens: usage.InputTokens + usage.OutputTokens, CachedInputTokens: usage.CachedInputTokens}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

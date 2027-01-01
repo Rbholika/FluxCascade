@@ -56,6 +56,40 @@ func TestDecodeStreamGolden(t *testing.T) {
 	}
 }
 
+// TestDecodeStreamCachedTokens: a usage chunk carrying
+// prompt_tokens_details.cached_tokens (observed from Gemini's OpenAI-compat endpoint on
+// a repeated ~40k prompt — call 2 reported cached_tokens=29132; docs/18) is decoded into
+// canonical.Usage.CachedInputTokens, so the gateway reports implicit prompt caching.
+func TestDecodeStreamCachedTokens(t *testing.T) {
+	sse := "data: {\"object\":\"chat.completion.chunk\",\"model\":\"gemini-3.5-flash-lite\"," +
+		"\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: {\"object\":\"chat.completion.chunk\",\"model\":\"gemini-3.5-flash-lite\",\"choices\":[]," +
+		"\"usage\":{\"prompt_tokens\":31178,\"completion_tokens\":1,\"total_tokens\":31179," +
+		"\"prompt_tokens_details\":{\"cached_tokens\":29132}}}\n\n" +
+		"data: [DONE]\n\n"
+	es := DecodeStream(io.NopCloser(bytes.NewReader([]byte(sse))))
+	defer es.Close()
+	var usage *canonical.Usage
+	for {
+		ev, err := es.Next(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+		if ev.Type == canonical.EventUsage {
+			usage = ev.Usage
+		}
+	}
+	if usage == nil {
+		t.Fatal("no usage event")
+	}
+	if usage.InputTokens != 31178 || usage.CachedInputTokens != 29132 {
+		t.Errorf("usage = %+v, want input 31178 cached 29132", usage)
+	}
+}
+
 func TestEncodeEventRoundTrip(t *testing.T) {
 	events := []canonical.Event{
 		{Type: canonical.EventTextDelta, Text: "Hello"},
