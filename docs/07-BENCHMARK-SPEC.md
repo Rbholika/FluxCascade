@@ -196,14 +196,18 @@ a `make` target.
    labelled 30-task line (24 confirmatory + 6 dev). `evals/scripts/d29_verdict.py`, exact
    stats in `evals/fluxbench/stats.py`.
 
-**Budget.** Pre-registered plan = 30 tasks × 2 arms × max_turns 5 + 6 generation = 306
-requests, under the ~350 ceiling and Gemini RPD 500 (D29). **Deviation (logged):** the
+**Budget.** Pre-registered plan = 30 tasks × 2 arms × max_turns 5 = 300 scored requests
+(on `gemini-3.5-flash-lite`, RPD 500, under the ~350 scored ceiling) + 6 generation (on
+`gemini-3.8-flash`, RPD 20) — two models, two daily limits, never summed (D29).
+**Deviation (logged):** the
 "+6 generation" term was exceeded — actual generation from the `*.progress.json` `calls`
 field is 9 (`b69e7cb`, 3 extra = 503-retry + E40 resume) + 1 (`f2d956e_regen`) = 10 to
-date, plus a planned 4 for the 16 E45/E43/E44 replacement tasks (≤14 total). The scored
-run is unchanged (≤300); the recomputed ceiling (~314, worst-case ~322) stays under RPD
-500 and affects only cost/quota, never a scored number (generation uses a *different*
-model). See [D29](06-DECISIONS.md) "Deviations (logged)" and COST-ANALYSIS.
+date, plus a planned 4 for the 16 E45/E43/E44 replacement tasks (≤14 total). The two quotas are
+**separate per-model daily limits, not summed**: generation vs `gemini-3.8-flash` RPD 20
+(≤14 across runs, ≤9–12 per run), the scored run vs `gemini-3.5-flash-lite` RPD 500
+(≤300, unchanged). The deviation affects only cost/quota, never a scored number
+(generation uses a *different* model). See [D29](06-DECISIONS.md) "Deviations (logged)"
+and COST-ANALYSIS.
 
 **Status.** Runner + verdict are built, tested (`evals/tests/test_d29.py`) and committed
 **before any data**; the scored numbers are **pending D29**.
