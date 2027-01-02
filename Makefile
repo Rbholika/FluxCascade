@@ -27,7 +27,7 @@ VENV_PY := $(VENV_BIN)/python
 
 .PHONY: help preflight venv up up-obs down ps psql redis-cli migrate seed \
         run-gw run-ret run-mock test test-int bench loadgen smoke-real lint fmt \
-        gen-tasks validate-tasks audit-tasks freeze-tasks
+        gen-tasks validate-tasks audit-tasks freeze-tasks d29-run d29-verdict
 
 help: ## List available targets
 	@echo "FluxCascade targets:"
@@ -59,6 +59,12 @@ audit-tasks: ## D29: pre-freeze audit (report-only); writes review_audit.md. FIL
 
 freeze-tasks: ## D29: freeze reviewed keepers into the confirmatory set. FILE=<candidates.jsonl> REVIEW=<reviewed.csv>
 	$(D29_PY) -m scripts.freeze_tasks $(FILE) $(REVIEW)
+
+d29-run: ## D29: scored-run plan (dry-run; ARGS=--go to execute — Ritwik, frozen+committed+budget-guarded)
+	$(D29_PY) -m scripts.d29_run $(ARGS)
+
+d29-verdict: ## D29: pre-registered verdict table for a result file. FILE=<results.jsonl>
+	$(D29_PY) -m scripts.d29_verdict $(FILE)
 
 lint: ## Static checks: gofmt + go vet + ruff + README number-check (from the venv)
 	cd gateway-go && test -z "$$(gofmt -l .)" || { echo "gofmt: these files need formatting (run 'make fmt'):"; gofmt -l .; exit 1; }

@@ -134,6 +134,21 @@ scenarios:
     cold_frac: 0.5
     prefix_tokens: 2048            # >= implicit-cache minimum (docs/08 V15); raise to ~3000 if warm cached=0
 
+  # D29 pre-registered selection benchmark (docs/06 D29). Driven by fluxbench.d29
+  # (NOT the generic real-agent runner): it loads the FROZEN tasks from
+  # evals/tasks/confirmatory/ (not data/tasks), runs the two arms back-to-back in
+  # ABBA order per task, and enforces the frozen-set + committed + runtime-budget
+  # guards. Use `make d29-run` / `make d29-run ARGS=--go`, never `cli run`.
+  d29-confirmatory:
+    kind: d29
+    upstream: real
+    provider: gemini               # full_catalog ~42k tokens needs Gemini TPM (§7.5)
+    model: gemini-3.5-flash-lite   # scored model; MUST differ from the query generator (B3)
+    metrics: [M2, M6, M3]
+    conditions:
+      - {name: full_catalog, strategy: full_catalog}
+      - {name: per_task, strategy: per_task}
+
   all-mock:
     kind: meta
     includes: [retrieval-ablation, strategy-sweep, offload-on-off, cache-threshold,

@@ -494,6 +494,11 @@ def run_retrieval_scenario(scn: Scenario, dirty: bool) -> ScenarioResult:
 def run_scenario(name: str, *, dry_run: bool = False, allow_dirty: bool = False,
                  go: bool = False) -> list[ScenarioResult]:
     scn = scenarios.load(name)
+    if scn.kind == "d29":
+        # D29 has its own runner (frozen-set + ABBA + runtime-budget guards) — the
+        # generic real-agent path would read data/tasks and skip those guards.
+        raise RuntimeError("d29-confirmatory is driven by fluxbench.d29; "
+                           "use `make d29-run` (dry-run) / `make d29-run ARGS=--go`")
     if scn.kind == "meta":
         out = []
         for sub in scn.includes:
