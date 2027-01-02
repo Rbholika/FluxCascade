@@ -237,12 +237,6 @@ def brave_findings(task: dict) -> dict | None:
     return {"tool": tool, "query": query, "matched_rule": matched, "probes": probes}
 
 
-def _sql_literals(query: str) -> list[str]:
-    """Single-quoted literals in a SQL string, with LIKE wildcards stripped
-    ('%billing%' -> 'billing'). These are the exact values a row must carry."""
-    return [m.strip("%").strip() for m in re.findall(r"'([^']*)'", query) if m.strip("%").strip()]
-
-
 def value_findings(task: dict, trace: dict) -> list[str]:
     """(2d) answer_contains / sql_row_exists that demand an exact value the prompt
     does not state, or that nothing the oracle saw grounds. Uses the oracle's RAW
@@ -278,7 +272,7 @@ def value_findings(task: dict, trace: dict) -> list[str]:
                            f"form (e.g. '9:00 PM' vs '21:00', '3.2.0' vs 'v3.2.0') and fail the "
                            f"literal substring check.")
         elif kind == "sql_row_exists" and has_write:
-            missing = [lit for lit in _sql_literals(str(a.get("query", "")))
+            missing = [lit for lit in taskgen._sql_literals(str(a.get("query", "")))
                        if lit.lower() not in user]
             if missing:
                 out.append(f"sql_row_exists checks a WRITTEN row for value(s) {missing} the prompt "

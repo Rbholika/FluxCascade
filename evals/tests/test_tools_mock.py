@@ -150,6 +150,16 @@ def test_brave_web_and_local_fallback():
     assert fb["fell_back_to_web"]
 
 
+def test_brave_matches_reworded_query_by_token_overlap():
+    # D29 amendment 4b: match is now >=3 shared content tokens, not a substring, so
+    # a reworded query for the same topic still returns results.
+    w = World()
+    hit = call_tool(w, "brave-search__brave_web_search", {"query": "sizing the postgres connection pool"})
+    assert hit["results"]                                           # postgres/connection/pool/sizing overlap
+    miss = call_tool(World(), "brave-search__brave_web_search", {"query": "redis eviction policy tuning"})
+    assert miss["results"] == []                                   # shares < 3 content tokens with any key
+
+
 # ---- new final-state assertion kinds --------------------------------------
 
 def test_new_assertion_kinds_against_world():

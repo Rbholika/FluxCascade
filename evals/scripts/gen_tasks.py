@@ -26,6 +26,7 @@ Run:  python -m scripts.gen_tasks --dry-run             # plan, no call (default
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -49,7 +50,7 @@ from fluxbench.datasets.gen_queries import (
     load_api_key,
     provider_error_summary,
 )
-from fluxbench.tools import REGISTRY
+from fluxbench.tools import REGISTRY, World, call_tool
 
 DEFAULT_MODEL = "gemini-3.8-flash"
 DEFAULT_BUDGET = 6          # planned requests with no retries (6 batches)
@@ -61,6 +62,7 @@ GEN_TIMEOUT = 180.0         # read timeout: long prompts time out at 60s under p
 # We ignore only this path for the gen_tasks dirty check; the progress file's
 # git_sha still pins a resume to the same code. Nothing else is exempt.
 CANDIDATES_REL = "evals/tasks/candidates/"
+FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fluxbench" / "tools" / "fixtures"
 
 
 def _dirty_outside_candidates() -> bool:
@@ -102,9 +104,9 @@ FIXTURE_WORLD = """The mock world tasks run against. Write assertions against TH
   entity_exists{name} and observation_contains{entity,text}. read_graph/search_nodes/open_nodes read it.
 - fetch: fetch(url) has fixed pages for EXACTLY: https://status.example.com/incidents/INC-204,
   https://docs.example.com/runbooks/5xx, https://example.com/ . Any other URL errors.
-- brave-search: fixed results for queries containing web:'opentelemetry collector config',
-  'postgres connection pool sizing','kubernetes rollout restart'; local:'coffee near downtown',
-  'hardware store near warehouse'.
+- brave-search: fixed results for queries sharing >=3 content tokens with web:'opentelemetry
+  collector config','postgres connection pool sizing','kubernetes rollout restart'; local:'coffee
+  near downtown','hardware store near warehouse'.
 - time: FIXED clock, now=2026-12-31T12:00:00Z. Known zones UTC, Europe/London, Europe/Berlin,
   America/New_York, America/Los_Angeles, Asia/Tokyo, Asia/Kolkata.
 - grafana/github-official/git/filesystem/slack: existing DevIntel mocks (loki logs, prometheus, incidents,
@@ -127,6 +129,60 @@ IMPORTANT: expected_tool_calls[0] (the FIRST tool) MUST be a tool on the slot's 
 primary server), and mock_script's first step calls that same tool; secondary tools may be on
 other servers. (The validator enforces this: a task whose first tool is on a different server
 than `server` is rejected.)"""
+
+
+GENERATION_RULES = """RULES (a task that breaks any of these is rejected by the validator/grounding gate):
+- Every asserted value (answer_contains text, message_posted text_contains, sql_row_exists value)
+  MUST appear in the FIXTURE DATA above, or be stated verbatim in the user prompt. NEVER invent data
+  (no made-up ticket titles, versions, times, log phrases, file contents).
+- Only reference files that EXIST (listed above). A read of any other path errors and fails the task.
+- The primary-server tool must be the NATURAL first step. If the first natural step is on another
+  server, design a DIFFERENT task — never reorder tools artificially to satisfy the first-tool rule.
+- Never name a server id (e.g. github-official, github-archived, brave-search) or any tool id /
+  function name in the user text (it leaks the answer)."""
+
+
+@functools.cache
+def _fixture_digest() -> str:
+    """The ACTUAL fixture data, verbatim, so the generator asserts only real values
+    (E45: fabricated gold was the core defect). Read straight from the mock fixtures
+    — no retrieval, no selection output."""
+    def j(name: str) -> object:
+        return json.loads((FIXTURES_DIR / name).read_text(encoding="utf-8"))
+
+    tickets = call_tool(World(), "sqlite__read_query",
+                        {"query": "SELECT id,title,status,assignee,priority FROM tickets ORDER BY id"})["rows"]
+    deploys = call_tool(World(), "postgres__query",
+                        {"sql": "SELECT id,service,version,status,deployed_at FROM deployments ORDER BY id"})["rows"]
+    pulls, commits, metrics = j("pulls.json"), j("commits.json"), j("metrics.json")
+    incidents, pages, search, files = j("incidents.json"), j("pages.json"), j("search.json"), j("files.json")
+
+    def jrows(rs: list) -> str:
+        return "\n".join("    " + json.dumps(r, ensure_ascii=False) for r in rs)
+
+    return "\n".join([
+        "FIXTURE DATA (verbatim — every asserted value MUST come from here; never invent data):",
+        "  sqlite tickets(id,title,status,assignee,priority):",
+        jrows(tickets),
+        "  postgres deployments(id,service,version,status,deployed_at) — READ-ONLY:",
+        jrows(deploys),
+        "  github pull_requests: "
+        + json.dumps([{"number": p["number"], "title": p["title"], "state": p["state"]} for p in pulls]),
+        "  git commits: " + json.dumps([{"sha": c["sha"], "msg": c["msg"]} for c in commits]),
+        "  grafana prometheus metrics (only these names exist): " + ", ".join(metrics.keys()),
+        ("  grafana loki logs: SYNTHETIC generic lines (services api/web/worker/auth/billing, levels "
+         "INFO/WARN/ERROR) — they contain NO specific phrases; do NOT assert exact log text."),
+        "  grafana incidents (seeded): " + json.dumps(incidents, ensure_ascii=False),
+        "  fetch pages (ONLY these URLs resolve; any other errors): "
+        + "; ".join(f"{u} -> {d['title']!r}" for u, d in pages.items()),
+        "  brave-search keys — web: " + ", ".join(f"'{k}'" for k in search.get("web", {}))
+        + "; local: " + ", ".join(f"'{k}'" for k in search.get("local", {}))
+        + "  (a query matches a key when they share >=3 content tokens).",
+        "  time: FIXED clock now=2026-12-31T12:00:00Z; Asia/Tokyo -> 21:00.",
+        ("  memory knowledge graph: EMPTY at start — seed it with create_entities before any read "
+         "(search_nodes/read_graph/open_nodes on an unseeded graph return nothing)."),
+        "  filesystem files that EXIST (only these — any other path errors): " + ", ".join(files.keys()),
+    ])
 
 
 def _catalog_ids() -> set[str]:
@@ -189,7 +245,9 @@ def _load_candidate_tasks(path: Path) -> list[dict]:
 
 
 def _detect_original() -> Path:
-    """The single non-regeneration candidates file, for --slots without --from."""
+    """The single non-regeneration candidates file, used when --replace is given
+    without --from. With more than one source (e.g. original + a regen file), pass
+    --from for each explicitly."""
     originals = []
     for p in sorted(taskgen.CANDIDATES_DIR.glob("*.jsonl")):
         try:
@@ -199,8 +257,8 @@ def _detect_original() -> Path:
         if "regeneration_of" not in meta:
             originals.append(p)
     if len(originals) != 1:
-        raise BatchFailed(f"--slots needs --from: found {len(originals)} original candidate file(s); "
-                          f"pass --from <original>.jsonl")
+        raise BatchFailed(f"--replace needs --from: found {len(originals)} original candidate file(s); "
+                          f"pass --from <file>.jsonl for each source (repeatable)")
     return originals[0]
 
 
@@ -211,7 +269,7 @@ def build_prompt(batch_slots: list[tuple[str, str]], dev_tasks: list[dict],
     return (
         "You write deterministic, synthetic evaluation tasks for a tool-selection benchmark.\n"
         f"Write EXACTLY {len(batch_slots)} tasks as a JSON array, one per slot:\n{want}\n\n"
-        f"{TASK_SCHEMA_DOC}\n\n{FIXTURE_WORLD}\n\n"
+        f"{TASK_SCHEMA_DOC}\n\n{FIXTURE_WORLD}\n\n{_fixture_digest()}\n\n{GENERATION_RULES}\n\n"
         "ALLOWED TOOLS (use only these ids; they are the real tool schemas):\n"
         f"{_tool_catalog_block(catalog_ids)}\n\n"
         "DO NOT DUPLICATE or closely paraphrase these existing tasks:\n"
@@ -399,8 +457,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--replace", metavar="ID,ID,...",
                     help="regenerate replacements for these task ids (slots derived from them); "
                          "writes a SEPARATE candidates file")
-    ap.add_argument("--from", dest="from_file",
-                    help="original candidates file to regenerate from (auto-detected if omitted)")
+    ap.add_argument("--from", dest="from_files", action="append", metavar="CANDIDATES",
+                    help="candidates file(s) to regenerate from — repeatable, accepts the original "
+                         "AND regen files; auto-detected if omitted")
     ap.add_argument("--reason", action="append", metavar="ID=WHY",
                     help="per-id reason (repeatable); a bare value sets the default")
     ap.add_argument("--allow-dirty", action="store_true", help="permit a dirty tree (stamps the sha)")
@@ -416,14 +475,16 @@ def main(argv: list[str] | None = None) -> int:
     regen: dict | None = None
     if replace_ids:
         try:
-            original = Path(args.from_file) if args.from_file else _detect_original()
-            orig_tasks = _load_candidate_tasks(original)
+            originals = [Path(f) for f in args.from_files] if args.from_files else [_detect_original()]
+            orig_tasks: list[dict] = []
+            for p in originals:
+                orig_tasks += _load_candidate_tasks(p)
             slots = _slots_from_ids(orig_tasks, replace_ids)
         except BatchFailed as e:
             print(f"ABORT: {e}")
             return 1
         kept = [t for t in orig_tasks if t.get("id") not in set(replace_ids)]
-        regen = {"original": original, "slots": slots, "kept": kept,
+        regen = {"originals": originals, "slots": slots, "kept": kept,
                  "reasons": _parse_reasons(args.reason, replace_ids), "ids": replace_ids}
 
     bs = batches(regen["slots"] if regen else None)
@@ -431,14 +492,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.go and not args.resume:
         if regen:
-            print(f"DRY RUN (replacement): {len(replace_ids)} task(s) -> planned LLM requests = {planned}")
+            distinct = sorted(set(regen["slots"]))
+            print(f"DRY RUN (replacement): {len(replace_ids)} task(s) from {len(regen['originals'])} "
+                  f"file(s) -> planned LLM requests = {planned}")
+            print(f"slots (distinct server/difficulty): {len(distinct)}   "
+                  f"replaced-task slots (with repeats): {len(regen['slots'])}")
             for i, (s, d) in zip(replace_ids, regen["slots"], strict=True):
                 print(f"  replace {i}  ({s}/{d})  reason: {regen['reasons'][i]}")
             print(f"worst-case with retries (x{MAX_ATTEMPTS}) = {worst}   budget = {budget}")
-            print(f"original: {regen['original']}   kept in do-not-duplicate: {len(regen['kept'])} task(s)")
+            print("originals: " + ", ".join(str(p) for p in regen["originals"]))
+            print(f"kept in do-not-duplicate: {len(regen['kept'])} task(s)")
             print("Writes a SEPARATE <date>_<sha>_regen.jsonl (meta: regeneration_of, replaced_ids, reasons).")
-            print(f"Run:  make gen-tasks ARGS='--go --replace {args.replace}'"
-                  "   (add --from <original>.jsonl to pin the source)")
+            froms = "".join(f" --from {p}" for p in regen["originals"])
+            print(f"Run:  make gen-tasks ARGS='--go --replace {args.replace}{froms}'")
             return 0 if planned <= budget else 1
         print(plan_text())
         print(f"\nplanned requests = {planned}   worst-case with retries (x{MAX_ATTEMPTS}) = {worst}")
@@ -470,8 +536,8 @@ def main(argv: list[str] | None = None) -> int:
         slots = regen["slots"]
         fingerprint = _quota_fingerprint(slots)
         dev_tasks = dev_tasks + regen["kept"]
-        meta_extra = {"regeneration_of": str(regen["original"]), "replaced_ids": replace_ids,
-                      "reasons": regen["reasons"],
+        meta_extra = {"regeneration_of": [str(p) for p in regen["originals"]],
+                      "replaced_ids": replace_ids, "reasons": regen["reasons"],
                       "regenerated_slots": [f"{s}/{d}" for s, d in slots],
                       "kept_from_original": len(regen["kept"])}
     else:

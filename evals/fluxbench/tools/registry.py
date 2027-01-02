@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -374,11 +375,27 @@ def _t_fetch(world: World, args: dict) -> dict:
             "truncated": start + maxlen < len(content)}
 
 
+# brave-search match — D29 pre-freeze amendment 4b. Was a brittle substring test
+# (`key in query or query in key`), so only a query containing the fixture phrase
+# verbatim matched. Now: a query matches a fixture key when they share >= 3
+# case-insensitive CONTENT tokens (short stop-words dropped), so natural rewordings
+# of the same search still return results. Formatting-only and applied to BOTH arms
+# (per_task and full_catalog see the identical mock), so it shifts no comparison.
+_BRAVE_STOP = {"the", "a", "an", "of", "to", "for", "and", "or", "in", "on", "with",
+               "about", "how", "what", "is", "are", "vs", "my", "do", "best",
+               "practices", "recommended", "guidelines", "guide", "tips"}
+BRAVE_MIN_SHARED_TOKENS = 3
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower())
+            if len(w) >= 3 and w not in _BRAVE_STOP}
+
+
 def _brave_results(kind: str, query: str) -> list[dict]:
-    table = _load("search.json").get(kind, {})
-    ql = query.lower()
-    for key, results in table.items():
-        if key in ql or ql in key:
+    q = _content_tokens(query)
+    for key, results in _load("search.json").get(kind, {}).items():
+        if len(q & _content_tokens(key)) >= BRAVE_MIN_SHARED_TOKENS:
             return results
     return []
 

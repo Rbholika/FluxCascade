@@ -118,6 +118,12 @@ def _script_tools(task: dict) -> list[str]:
     return [s["tool"] for s in task.get("mock_script", {}).get("steps", []) if s.get("tool")]
 
 
+def _sql_literals(query: str) -> list[str]:
+    """Single-quoted literals in a SQL string, LIKE wildcards stripped
+    ('%billing%' -> 'billing'). These are the exact values a matched row carries."""
+    return [m.strip("%").strip() for m in re.findall(r"'([^']*)'", query) if m.strip("%").strip()]
+
+
 # ---- warn-only flags (reviewer decides; NOT enforced by validate/freeze) ----
 # D29 "Amendment (pre-freeze): within-set near-dup check" — logged after
 # generation, before any review decision or scored run, blind to selection output.
@@ -164,6 +170,12 @@ def leak_flags(task: dict) -> list[str]:
         func = qid.split("__", 1)[1]
         if "_" in func and re.search(rf"(?<![a-z0-9]){re.escape(func.lower())}(?![a-z0-9])", text):
             hits.append(func)
+    # Server ids that are not plain English words (they carry a hyphen, e.g.
+    # github-official, github-archived, brave-search): naming one in the user text
+    # leaks the answer's server just as a tool id would (E45 scope extension).
+    for server in {q.split("__")[0] for q in REGISTRY}:
+        if "-" in server and server in text:
+            hits.append(server)
     return sorted(set(hits))
 
 
@@ -326,6 +338,61 @@ def oracle_replay(task: dict) -> tuple[bool, str]:
     return tr["passed"], tr["reason"]
 
 
+# ---- E45 grounding gate (HARD) ---------------------------------------------
+# The oracle alone was circular: answer_contains was checked against the
+# generator's OWN scripted answer, and a mock ERROR in a step was ignored, so a
+# task whose gold text was fabricated (never in the fixture) still "passed". The
+# grounding gate closes this: every answer_contains / message_posted.text_contains
+# / sql_row_exists value must appear in the PROMPT or in a READ tool's result.
+# Write-tool results (slack post, memory/sqlite writes) are EXCLUDED on purpose —
+# echoing back the text the script itself wrote is exactly the circularity E45
+# removes. Any oracle step that returned a mock error also fails the gate.
+
+def _read_result_blob(trace: dict) -> str:
+    """Lower-cased concatenation of every READ (non-mutating) tool's result in the
+    replay. Write tools are left out so a value only grounds if it came from the
+    prompt or from data the agent actually read — never from its own write echo."""
+    parts = []
+    for st in trace["steps"]:
+        spec = REGISTRY.get(st["tool"])
+        if spec is not None and not spec.mutates:
+            parts.append(json.dumps(st.get("raw"), ensure_ascii=False, default=str))
+    return " ".join(parts).lower()
+
+
+def grounding_errors(task: dict, trace: dict) -> list[str]:
+    """E45 hard gate. Returns reasons the task's gold is ungrounded (empty => OK):
+    a mock-error step, or an asserted value present in neither the prompt nor any
+    read-tool result."""
+    errs: list[str] = []
+    for st in trace["steps"]:
+        raw = st.get("raw")
+        if isinstance(raw, dict) and "error" in raw:
+            errs.append(f"oracle step {st['tool']} returned a mock error "
+                        f"({raw['error']!r}) — the step did not really run")
+    user = (task.get("user", "") or "").lower()
+    blob = _read_result_blob(trace)
+
+    def ungrounded(v: object) -> bool:
+        s = str(v).lower().strip()
+        return bool(s) and s not in user and s not in blob
+
+    for a in task.get("final_state", []):
+        kind = a.get("kind")
+        if kind == "answer_contains" and ungrounded(a.get("text", "")):
+            errs.append(f"answer_contains {a.get('text', '')!r} is grounded in neither "
+                        f"the prompt nor a read-tool result")
+        elif kind == "message_posted" and ungrounded(a.get("text_contains", "")):
+            errs.append(f"message_posted text_contains {a.get('text_contains', '')!r} is "
+                        f"grounded in neither the prompt nor a read-tool result")
+        elif kind == "sql_row_exists":
+            for lit in _sql_literals(str(a.get("query", ""))):
+                if ungrounded(lit):
+                    errs.append(f"sql_row_exists value {lit!r} is grounded in neither "
+                                f"the prompt nor a read-tool result")
+    return errs
+
+
 # ---- review sheet ----------------------------------------------------------
 
 def review_rows(tasks: list[dict], *, catalog_ids: set[str], dev_tasks: list[dict],
@@ -351,8 +418,12 @@ def review_rows(tasks: list[dict], *, catalog_ids: set[str], dev_tasks: list[dic
         trace = None if errs else oracle_trace(t)
         if errs:
             oracle_ok, oracle_why = False, "skipped (invalid schema)"
+            gerrs: list[str] = []
+            grounding = "SKIP (invalid schema)"
         else:
             oracle_ok, oracle_why = trace["passed"], trace["reason"]
+            gerrs = grounding_errors(t, trace)
+            grounding = "PASS" if not gerrs else "FAIL: " + " | ".join(gerrs)
         warns = []
         if t.get("id", "") in partners:
             warns.append("near-dup of " + ", ".join(partners[t["id"]]))
@@ -384,6 +455,7 @@ def review_rows(tasks: list[dict], *, catalog_ids: set[str], dev_tasks: list[dic
             "fixtures_touched": fixtures_touched,
             "validation": "PASS" if not errs else "FAIL: " + " | ".join(errs),
             "oracle": "PASS" if oracle_ok else f"FAIL: {oracle_why}",
+            "grounding": grounding,           # E45 HARD gate: ungrounded/fabricated gold fails
             "warnings": " | ".join(warns),   # warn-only: does NOT fail validation/freeze
             # keep / fix / drop + reason — filled by the reviewer; carried over on regen.
             "decision": prior.get(t.get("id", ""), ""),
@@ -418,6 +490,7 @@ def review_markdown(rows: list[dict]) -> str:
             *_md_sublist(r["fixtures_touched"]),
             f"- validation: {r['validation']}",
             f"- oracle: {r['oracle']}",
+            f"- grounding (E45 hard gate): {r['grounding']}",
             f"- warnings (warn-only): {r['warnings'] or 'none'}",
             f"- decision: {r['decision']}",
             "",
@@ -462,9 +535,16 @@ def freeze(tasks: list[dict], decisions: dict[str, str], *, catalog_ids: set[str
         verb = d.split(":", 1)[0].strip().lower()
         if verb == "keep":
             errs = validate_task(t, catalog_ids=catalog_ids, dev_tasks=dev_tasks)
-            ok, why = (False, "invalid: " + "; ".join(errs)) if errs else oracle_replay(t)
-            if not ok:
-                raise ValueError(f"freeze refused: kept task {t['id']!r} fails its gate: {why}")
+            if errs:
+                raise ValueError(f"freeze refused: kept task {t['id']!r} fails its gate: "
+                                 f"invalid: {'; '.join(errs)}")
+            tr = oracle_trace(t)
+            if not tr["passed"]:
+                raise ValueError(f"freeze refused: kept task {t['id']!r} fails its gate: {tr['reason']}")
+            gerrs = grounding_errors(t, tr)   # E45 HARD gate
+            if gerrs:
+                raise ValueError(f"freeze refused: kept task {t['id']!r} fails the grounding "
+                                 f"gate (E45): {'; '.join(gerrs)}")
             kept.append(t)
         else:  # fix / drop both leave the set; record the reason
             drops.append({"id": t["id"], "decision": d})

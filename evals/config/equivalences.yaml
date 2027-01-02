@@ -62,3 +62,7 @@ groups:
 answer_variants:
   - [p95, "95th percentile"]          # offload_logs: latency metric, same value
   - ["INC-42", "INC 42", INC42]       # summarize_incident: incident id, same id
+  # D29 pre-freeze amendment 4a: same wall-clock instant, different surface form
+  # (24-hour vs 12-hour). get_current_time_tokyo asserts '21:00'; a correct agent
+  # may answer '9:00 PM'. Formatting-only, applied to both arms, logged in D29.
+  - ["21:00", "9:00 PM", "9:00 pm", "9 PM", "9 pm"]

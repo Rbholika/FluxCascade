@@ -242,6 +242,36 @@ def test_build_prompt_states_first_tool_server_rule():
     assert "expected_tool_calls[0]" in p and "primary server" in p
 
 
+def test_build_prompt_includes_fixture_data_and_rules():
+    p = gt.build_prompt([("sqlite", "easy")], DEV, gt._catalog_ids())
+    assert "FIXTURE DATA" in p
+    assert "API returns 500 on /orders" in p          # a real seeded sqlite ticket row
+    assert "auth/token.go" in p                        # a file that exists (verbatim)
+    assert "NEVER invent data" in p                    # the generation rule
+    assert "never reorder tools artificially" in p     # the primary-server rule
+
+
+def _regen_file(tmp_path) -> Path:
+    rows = [{"kind": "meta", "regeneration_of": ["orig.jsonl"]},
+            {"id": "r1", "server": "slack", "difficulty": "medium"}]
+    p = tmp_path / "regen.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return p
+
+
+def test_replace_across_two_files_counts_distinct_slots(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("FLUX_BENCH_MAX_REAL_REQUESTS", raising=False)
+    orig = _orig_file(tmp_path)        # a,b = github-official/medium ; c = memory/hard
+    regen = _regen_file(tmp_path)      # r1 = slack/medium
+    rc = gt.main(["--replace", "a,b,c,r1", "--from", str(orig), "--from", str(regen)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "from 2 file(s)" in out                       # --from repeatable, both sources
+    assert "slots (distinct server/difficulty): 3" in out  # {gh/med, memory/hard, slack/med}
+    assert "planned LLM requests = 1" in out             # 4 tasks <= one batch of 4
+    assert "kept in do-not-duplicate: 0 task(s)" in out  # all four replaced
+
+
 def test_regeneration_writes_separate_file_with_meta(tmp_path):
     out = tmp_path / "regen.jsonl"
     slots = [("memory", "hard"), ("slack", "medium")]

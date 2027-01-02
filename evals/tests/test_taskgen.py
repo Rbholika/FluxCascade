@@ -238,6 +238,86 @@ def test_review_markdown_shows_expanded_sections():
     assert "assertions (with args):" in md
     assert "fixtures touched (oracle replay):" in md
     assert "mock_script (the oracle's tool calls):" in md
+    assert "grounding (E45 hard gate):" in md
+
+
+# ---- E45 grounding gate ----------------------------------------------------
+
+def test_grounding_ok_when_value_in_prompt():
+    # _sqlite_task asserts sql_row_exists status='closed'; 'closed' is in the prompt.
+    assert taskgen.grounding_errors(_sqlite_task(), taskgen.oracle_trace(_sqlite_task())) == []
+
+
+def test_grounding_fails_on_mock_error_step():
+    t = _sqlite_task(
+        server="filesystem", difficulty="easy", expected_tool_calls=["filesystem__read_file"],
+        user="read the VERSION file",
+        final_state=[{"kind": "answer_contains", "text": "v9.9.9"}],
+        mock_script={"steps": [{"tool": "filesystem__read_file", "arguments": "{\"path\":\"VERSION\"}"},
+                               {"text": "v9.9.9"}]})
+    errs = taskgen.grounding_errors(t, taskgen.oracle_trace(t))
+    assert any("mock error" in e for e in errs)
+    assert any("grounded in neither" in e for e in errs)   # v9.9.9 is fabricated too
+
+
+def test_grounding_fails_on_ungrounded_answer():
+    t = _sqlite_task(
+        server="sqlite", difficulty="easy", expected_tool_calls=["sqlite__read_query"],
+        user="list the closed tickets",
+        final_state=[{"kind": "answer_contains", "text": "Nonexistent Ticket Title"}],
+        mock_script={"steps": [
+            {"tool": "sqlite__read_query", "arguments": "{\"query\":\"SELECT title FROM tickets WHERE status='closed'\"}"},
+            {"text": "Nonexistent Ticket Title"}]})
+    assert any("Nonexistent Ticket Title" in e for e in taskgen.grounding_errors(t, taskgen.oracle_trace(t)))
+
+
+def test_grounding_excludes_write_tool_echo():
+    # The message value is only in the text the slack write ITSELF posted (echoed in
+    # the write result) — not in the prompt or any read. The oracle passes, but the
+    # grounding gate must still fail (this is the circularity E45 removes).
+    t = _sqlite_task(
+        server="slack", difficulty="easy", expected_tool_calls=["slack__slack_post_message"],
+        user="post a short update to #ops",
+        final_state=[{"kind": "message_posted", "channel": "#ops", "text_contains": "flux-fabricated-token"}],
+        mock_script={"steps": [
+            {"tool": "slack__slack_post_message", "arguments": "{\"channel\":\"#ops\",\"text\":\"flux-fabricated-token here\"}"},
+            {"text": "done"}]})
+    tr = taskgen.oracle_trace(t)
+    assert tr["passed"]                                             # oracle is satisfied
+    assert any("flux-fabricated-token" in e for e in taskgen.grounding_errors(t, tr))
+
+
+def test_grounding_fails_on_ungrounded_sql_literal():
+    t = _sqlite_task(
+        server="postgres", difficulty="medium",
+        expected_tool_calls=["postgres__query", "sqlite__write_query"],
+        user="open a ticket for the failed deployment",
+        final_state=[{"kind": "sql_row_exists", "query": "SELECT * FROM tickets WHERE title LIKE '%zzztopic%'"}],
+        mock_script={"steps": [
+            {"tool": "postgres__query", "arguments": "{\"sql\":\"SELECT service FROM deployments WHERE status='failed'\"}"},
+            {"tool": "sqlite__write_query", "arguments": "{\"query\":\"INSERT INTO tickets (title,status,assignee,priority) VALUES ('zzztopic ticket','open','x','high')\"}"},
+            {"text": "done"}]})
+    assert any("zzztopic" in e for e in taskgen.grounding_errors(t, taskgen.oracle_trace(t)))
+
+
+def test_freeze_refuses_ungrounded_kept_task(tmp_path):
+    bad = _sqlite_task(
+        id="ungrounded", server="sqlite", difficulty="easy", expected_tool_calls=["sqlite__read_query"],
+        user="list the closed tickets",
+        final_state=[{"kind": "answer_contains", "text": "Nonexistent Ticket Title"}],
+        mock_script={"steps": [
+            {"tool": "sqlite__read_query", "arguments": "{\"query\":\"SELECT title FROM tickets WHERE status='closed'\"}"},
+            {"text": "Nonexistent Ticket Title"}]})
+    with pytest.raises(ValueError, match="grounding gate"):
+        taskgen.freeze([bad], {"ungrounded": "keep"}, catalog_ids=CATALOG_IDS, dev_tasks=DEV, out_dir=tmp_path)
+
+
+# ---- leak: hyphenated server ids -------------------------------------------
+
+def test_leak_flags_hyphenated_server_id():
+    hits = taskgen.leak_flags(_sqlite_task(
+        user="Retrieve the open PRs using github-official, then summarise them."))
+    assert "github-official" in hits
 
 
 # ---- final quota (across merged files) -------------------------------------

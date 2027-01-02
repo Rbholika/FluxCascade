@@ -71,15 +71,20 @@ def main(argv: list[str] | None = None) -> int:
     kept_decisions = prior_decisions(csv_path)
     rows = taskgen.review_rows(tasks, catalog_ids=catalog_ids, dev_tasks=dev,
                                prior_decisions=kept_decisions)
-    n_ok = sum(1 for r in rows if r["validation"] == "PASS" and r["oracle"] == "PASS")
+    def _passes(r: dict) -> bool:
+        return r["validation"] == "PASS" and r["oracle"] == "PASS" and r["grounding"] == "PASS"
+
+    n_ok = sum(1 for r in rows if _passes(r))
     for r in rows:
-        tag = "OK  " if (r["validation"] == "PASS" and r["oracle"] == "PASS") else "FAIL"
+        tag = "OK  " if _passes(r) else "FAIL"
         print(f"[{tag}] {r['id']:<28} {r['server']}/{r['difficulty']}")
         if tag == "FAIL":
             if r["validation"] != "PASS":
                 print(f"        {r['validation']}")
             if r["oracle"] != "PASS":
                 print(f"        oracle {r['oracle']}")
+            if r["grounding"] not in ("PASS", "SKIP (invalid schema)"):
+                print(f"        grounding {r['grounding']}")
 
     # Warn-only flags (near-dup within the set, leaked tool names). These do NOT
     # fail validation — the reviewer decides whether to drop/edit (D29 amendment).
@@ -99,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()) if rows else ["id", "decision"])
         w.writeheader()
         w.writerows(rows)
-    print(f"\n{n_ok}/{len(rows)} tasks pass validation + oracle.")
+    print(f"\n{n_ok}/{len(rows)} tasks pass validation + oracle + grounding (E45).")
     print(f"review sheet: {md}  and  {csv_path}  (fill the decision column, then freeze)")
     return 0
 
