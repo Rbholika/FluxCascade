@@ -27,7 +27,7 @@ VENV_PY := $(VENV_BIN)/python
 
 .PHONY: help preflight venv up up-obs down ps psql redis-cli migrate seed \
         run-gw run-ret run-mock test test-int bench loadgen smoke-real lint fmt \
-        gen-tasks validate-tasks freeze-tasks
+        gen-tasks validate-tasks audit-tasks freeze-tasks
 
 help: ## List available targets
 	@echo "FluxCascade targets:"
@@ -53,6 +53,9 @@ gen-tasks: ## D29: plan the candidate-task generation (dry-run); ARGS=--go to ge
 
 validate-tasks: ## D29: validate + oracle-replay a candidates file; writes a review sheet. FILE=<candidates.jsonl>
 	$(D29_PY) -m scripts.validate_tasks $(FILE)
+
+audit-tasks: ## D29: pre-freeze audit (report-only); writes review_audit.md. FILES="<a.jsonl> <b.jsonl>"
+	$(D29_PY) -m scripts.audit_tasks $(FILES)
 
 freeze-tasks: ## D29: freeze reviewed keepers into the confirmatory set. FILE=<candidates.jsonl> REVIEW=<reviewed.csv>
 	$(D29_PY) -m scripts.freeze_tasks $(FILE) $(REVIEW)

@@ -192,6 +192,54 @@ def test_review_rows_surface_warnings():
     assert any("near-dup" in r["warnings"] for r in rows)
 
 
+# ---- oracle trace + expanded review sheet ----------------------------------
+
+def test_oracle_trace_captures_steps_answer_and_checks():
+    tr = taskgen.oracle_trace(_sqlite_task())
+    assert tr["passed"] and tr["reason"] == "ok"
+    tools = [s["tool"] for s in tr["steps"]]
+    assert tools == ["sqlite__read_query", "sqlite__write_query"]
+    # the read step's RAW result carries the fixture rows the oracle touched
+    read = tr["steps"][0]
+    assert isinstance(read["raw"], dict) and "rows" in read["raw"]
+    assert "rows" in read["result"]            # bounded summary string too
+    assert tr["answer"].startswith("Ticket 2")
+    assert all(c["passed"] for c in tr["assertion_results"])
+
+
+def test_oracle_trace_loki_logs_array_is_summarised_not_dumped():
+    t = _sqlite_task(
+        server="grafana", difficulty="medium",
+        expected_tool_calls=["grafana__query_loki_logs", "sqlite__write_query"],
+        mock_script={"steps": [
+            {"tool": "grafana__query_loki_logs", "arguments": "{\"query\":\"{x=1}\",\"limit\":50}"},
+            {"tool": "sqlite__write_query", "arguments": "{\"query\":\"UPDATE tickets SET status='closed' WHERE id=2\"}"},
+            {"text": "done"}]})
+    tr = taskgen.oracle_trace(t)
+    loki = tr["steps"][0]
+    assert "log lines omitted" in loki["result"]       # the ~20 KB array is not dumped
+    assert len(loki["raw"]["logs"]) == 50              # raw still has the full array
+
+
+def test_review_rows_expanded_detail_and_prior_decisions():
+    rows = taskgen.review_rows([_sqlite_task()], catalog_ids=CATALOG_IDS, dev_tasks=DEV,
+                               prior_decisions={"close_stale_ticket": "keep: looks good"})
+    r = rows[0]
+    assert "sql_row_exists(query=" in r["assertions_detail"]   # assertion WITH args
+    assert "sqlite__write_query" in r["mock_script_detail"]     # each script step + args
+    assert r["answer"].startswith("Ticket 2")                  # final answer text
+    assert "rows" in r["fixtures_touched"]                      # fixture rows touched
+    assert r["decision"] == "keep: looks good"                 # carried over, not wiped
+
+
+def test_review_markdown_shows_expanded_sections():
+    rows = taskgen.review_rows([_sqlite_task()], catalog_ids=CATALOG_IDS, dev_tasks=DEV)
+    md = taskgen.review_markdown(rows)
+    assert "assertions (with args):" in md
+    assert "fixtures touched (oracle replay):" in md
+    assert "mock_script (the oracle's tool calls):" in md
+
+
 # ---- final quota (across merged files) -------------------------------------
 
 def test_check_final_quota_exact_pass_and_mismatches():

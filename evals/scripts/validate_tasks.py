@@ -38,6 +38,16 @@ def load_tasks(path: Path) -> list[dict]:
     return tasks
 
 
+def prior_decisions(csv_path: Path) -> dict[str, str]:
+    """Decisions already filled in an existing .review.csv, keyed by task id, so
+    regenerating the sheet never wipes a reviewer's work. Missing file -> {}."""
+    if not csv_path.exists():
+        return {}
+    with csv_path.open(encoding="utf-8", newline="") as fh:
+        return {r["id"]: (r.get("decision") or "").strip()
+                for r in csv.DictReader(fh) if r.get("id")}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Validate candidate tasks + write the review sheet.")
     ap.add_argument("path")
@@ -57,7 +67,10 @@ def main(argv: list[str] | None = None) -> int:
     catalog_ids = _catalog_ids()
     dev = taskgen.load_dev_tasks()
 
-    rows = taskgen.review_rows(tasks, catalog_ids=catalog_ids, dev_tasks=dev)
+    csv_path = path.with_suffix(".review.csv")
+    kept_decisions = prior_decisions(csv_path)
+    rows = taskgen.review_rows(tasks, catalog_ids=catalog_ids, dev_tasks=dev,
+                               prior_decisions=kept_decisions)
     n_ok = sum(1 for r in rows if r["validation"] == "PASS" and r["oracle"] == "PASS")
     for r in rows:
         tag = "OK  " if (r["validation"] == "PASS" and r["oracle"] == "PASS") else "FAIL"
@@ -76,9 +89,12 @@ def main(argv: list[str] | None = None) -> int:
         for r in warned:
             print(f"  {r['id']}: {r['warnings']}")
 
+    n_kept = sum(1 for v in kept_decisions.values() if v)
+    if n_kept:
+        print(f"\ncarried over {n_kept} decision(s) already filled in {csv_path.name}")
+
     md = path.with_suffix(".review.md")
     md.write_text(taskgen.review_markdown(rows), encoding="utf-8")
-    csv_path = path.with_suffix(".review.csv")
     with csv_path.open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()) if rows else ["id", "decision"])
         w.writeheader()

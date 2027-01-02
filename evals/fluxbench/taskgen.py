@@ -232,34 +232,112 @@ def validate_task(task: dict, *, catalog_ids: set[str], dev_tasks: list[dict]) -
 
 # ---- oracle replay ---------------------------------------------------------
 
+def _summarize_result(result: object, *, maxlen: int = 500) -> str:
+    """A compact, human-readable view of a mock tool's return value for the review
+    sheet: the ~20 KB Loki `logs` array is replaced by a count, long strings and
+    lists are truncated. Deterministic (no wall-clock) so regenerated sheets diff
+    cleanly. The FULL value is kept separately (oracle_trace's `raw`) for the audit."""
+    if not isinstance(result, dict):
+        s = json.dumps(result, ensure_ascii=False, default=str)
+        return s if len(s) <= maxlen else s[:maxlen] + "…"
+    view: dict = {}
+    for k, v in result.items():
+        if k == "logs" and isinstance(v, list):
+            view[k] = f"<{len(v)} log lines omitted>"
+        elif isinstance(v, str) and len(v) > 200:
+            view[k] = v[:200] + "…"
+        elif isinstance(v, list):
+            head = list(v[:8])
+            if len(v) > 8:
+                head.append(f"...(+{len(v) - 8} more)")
+            view[k] = head
+        else:
+            view[k] = v
+    s = json.dumps(view, ensure_ascii=False, default=str)
+    return s if len(s) <= maxlen else s[:maxlen] + "…"
+
+
+def _assertion_detail(a: dict) -> str:
+    """An assertion rendered WITH its arguments, e.g.
+    `message_posted(channel='#oncall', text_contains='stripe timeout')` — so the
+    reviewer sees the exact value each assertion demands, not just its kind."""
+    kind = a.get("kind", "?")
+    shown = {k: a[k] for k in ASSERTION_KEYS.get(kind, []) if k in a}
+    if kind == "sql_row_exists":
+        shown["db"] = a.get("db", "sqlite")  # effective DB (defaults to sqlite)
+    if not shown:
+        return str(kind)
+    return f"{kind}(" + ", ".join(f"{k}={v!r}" for k, v in shown.items()) + ")"
+
+
+def _script_answer(task: dict) -> str:
+    """The final answer text baked into the mock_script (the `text` step)."""
+    for step in task.get("mock_script", {}).get("steps", []):
+        if "text" in step and not step.get("tool"):
+            return str(step["text"])
+    return ""
+
+
+def oracle_trace(task: dict) -> dict:
+    """Replay the mock_script through the real mock tools and capture, for human
+    review, everything the oracle actually did: each step's parsed arguments, a
+    bounded summary of what the mock returned (the fixture rows/pages/results it
+    touched) AND the full raw return value, the final answer text, and a
+    per-assertion pass/fail. `oracle_replay` is a thin pass/fail wrapper over this.
+    Pure/offline: the mocks are deterministic and see nothing about selection."""
+    world = World()
+    answer = ""
+    steps: list[dict] = []
+    error: str | None = None
+    for step in task.get("mock_script", {}).get("steps", []):
+        if step.get("tool"):
+            raw_args = step.get("arguments", {})
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            except (json.JSONDecodeError, TypeError, ValueError) as e:
+                error = f"bad arguments for {step['tool']}: {e}"
+                steps.append({"tool": step["tool"], "arguments": raw_args,
+                              "result": f"<{error}>", "raw": {"error": error}})
+                break
+            result = call_tool(world, step["tool"], args)
+            steps.append({"tool": step["tool"], "arguments": args,
+                          "result": _summarize_result(result), "raw": result})
+        elif "text" in step:
+            answer = str(step["text"])
+    if error is not None:
+        checks: list[dict] = []
+        passed, reason = False, error
+    else:
+        checks = [{"assertion": a, "passed": _check(a, world, answer)}
+                  for a in task.get("final_state", [])]
+        failed = next((c for c in checks if not c["passed"]), None)
+        passed = failed is None
+        reason = "ok" if passed else f"assertion failed: {json.dumps(failed['assertion'])}"
+    return {"steps": steps, "answer": answer, "assertion_results": checks,
+            "passed": passed, "reason": reason, "world": world}
+
+
 def oracle_replay(task: dict) -> tuple[bool, str]:
     """Execute the task's mock_script through the real mock tools, then check
     every final_state assertion. Returns (passed, reason). A perfect selector
     playing this script must satisfy the task's own ground truth, else the task
     is broken (fix or drop before freeze)."""
-    world = World()
-    answer = ""
-    for step in task.get("mock_script", {}).get("steps", []):
-        if step.get("tool"):
-            raw = step.get("arguments", {})
-            try:
-                args = json.loads(raw) if isinstance(raw, str) else dict(raw)
-            except (json.JSONDecodeError, TypeError, ValueError) as e:
-                return False, f"bad arguments for {step['tool']}: {e}"
-            call_tool(world, step["tool"], args)
-        elif "text" in step:
-            answer = str(step["text"])
-    for a in task.get("final_state", []):
-        if not _check(a, world, answer):
-            return False, f"assertion failed: {json.dumps(a)}"
-    return True, "ok"
+    tr = oracle_trace(task)
+    return tr["passed"], tr["reason"]
 
 
 # ---- review sheet ----------------------------------------------------------
 
-def review_rows(tasks: list[dict], *, catalog_ids: set[str], dev_tasks: list[dict]) -> list[dict]:
-    """One row per task for the human review sheet: prompt, expected tools,
-    assertions, validation + oracle result, and an empty decision column."""
+def review_rows(tasks: list[dict], *, catalog_ids: set[str], dev_tasks: list[dict],
+                prior_decisions: dict[str, str] | None = None) -> list[dict]:
+    """One row per task for the human review sheet. Besides prompt / expected tools
+    / validation / oracle / warnings / decision, each row now carries the full
+    reviewable detail (pre-freeze tooling): every assertion WITH its arguments, each
+    mock_script step's tool + arguments, the final answer text, and — from the oracle
+    replay — a bounded summary of the fixture rows/pages/results each step touched.
+    `prior_decisions` (id -> decision) is carried over so regenerating the sheet never
+    wipes decisions already filled in an earlier .review.csv."""
+    prior = prior_decisions or {}
     # Warn-only flags computed once across the whole set (near-dup pairs + leaks).
     pairs = within_set_flags(tasks)
     partners: dict[str, list[str]] = {}
@@ -270,26 +348,52 @@ def review_rows(tasks: list[dict], *, catalog_ids: set[str], dev_tasks: list[dic
     rows = []
     for t in tasks:
         errs = validate_task(t, catalog_ids=catalog_ids, dev_tasks=dev_tasks)
-        oracle_ok, oracle_why = (False, "skipped (invalid schema)") if errs else oracle_replay(t)
+        trace = None if errs else oracle_trace(t)
+        if errs:
+            oracle_ok, oracle_why = False, "skipped (invalid schema)"
+        else:
+            oracle_ok, oracle_why = trace["passed"], trace["reason"]
         warns = []
         if t.get("id", "") in partners:
             warns.append("near-dup of " + ", ".join(partners[t["id"]]))
         leaks = leak_flags(t)
         if leaks:
             warns.append("names tool id(s): " + ", ".join(leaks))
+        script_steps = [s for s in t.get("mock_script", {}).get("steps", []) if s.get("tool")]
+        # One "tool arguments" line per scripted step (the oracle's tool calls).
+        mock_script_detail = "\n".join(
+            f"{s['tool']} {s.get('arguments', '')}" for s in script_steps)
+        if trace is not None:
+            fixtures_touched = "\n".join(f"{st['tool']} -> {st['result']}" for st in trace["steps"])
+            answer = trace["answer"]
+        else:
+            fixtures_touched = "(skipped: invalid schema — oracle not replayed)"
+            answer = _script_answer(t)
         rows.append({
             "id": t.get("id", ""),
             "server": t.get("server", ""),
             "difficulty": t.get("difficulty", ""),
+            "role": t.get("role", ""),
             "user": t.get("user", ""),
             "expected_tool_calls": " + ".join(t.get("expected_tool_calls", [])),
             "assertions": " ; ".join(a.get("kind", "?") for a in t.get("final_state", [])),
+            # Expanded, reviewable detail:
+            "assertions_detail": " ; ".join(_assertion_detail(a) for a in t.get("final_state", [])),
+            "mock_script_detail": mock_script_detail,
+            "answer": answer,
+            "fixtures_touched": fixtures_touched,
             "validation": "PASS" if not errs else "FAIL: " + " | ".join(errs),
             "oracle": "PASS" if oracle_ok else f"FAIL: {oracle_why}",
             "warnings": " | ".join(warns),   # warn-only: does NOT fail validation/freeze
-            "decision": "",   # keep / fix / drop + reason — filled by the reviewer
+            # keep / fix / drop + reason — filled by the reviewer; carried over on regen.
+            "decision": prior.get(t.get("id", ""), ""),
         })
     return rows
+
+
+def _md_sublist(field: str) -> list[str]:
+    """Render a newline-joined review-row field as indented Markdown sub-bullets."""
+    return [f"    - {ln}" for ln in field.split("\n")] if field else ["    - (none)"]
 
 
 def review_markdown(rows: list[dict]) -> str:
@@ -297,17 +401,25 @@ def review_markdown(rows: list[dict]) -> str:
            ("Fill the **decision** field for every task: `keep`, `fix: <why>`, or "
             "`drop: <why>`. Freeze refuses until every task has a decision and no "
             "kept task fails its oracle. Generation/review never saw retrieval or "
-            "selection output (anti-bias)."), ""]
+            "selection output (anti-bias). Each task below shows its assertions with "
+            "arguments, the oracle's scripted tool calls, the final answer, and the "
+            "fixture rows/pages/results the oracle actually touched."), ""]
     for r in rows:
         out += [
-            f"## {r['id']}  ({r['server']} / {r['difficulty']})",
+            f"## {r['id']}  ({r['server']} / {r['difficulty']}, role {r['role'] or '?'})",
             f"- user: {r['user']}",
             f"- expected tools: {r['expected_tool_calls']}",
-            f"- assertions: {r['assertions']}",
+            f"- assertions (with args): {r['assertions_detail']}",
+            "- mock_script (the oracle's tool calls):",
+            *_md_sublist(r["mock_script_detail"]),
+            "- final answer:",
+            *_md_sublist(r["answer"]),
+            "- fixtures touched (oracle replay):",
+            *_md_sublist(r["fixtures_touched"]),
             f"- validation: {r['validation']}",
             f"- oracle: {r['oracle']}",
             f"- warnings (warn-only): {r['warnings'] or 'none'}",
-            "- decision: ",
+            f"- decision: {r['decision']}",
             "",
         ]
     return "\n".join(out)
