@@ -18,7 +18,7 @@ Severities: **security** (an exposure or an authorization default), **data-integ
 number or dataset could have been wrong), **correctness** (the gateway would behave
 wrongly), **dev-experience** (cost time, no shipped-artifact risk).
 
-**This log holds 80 incidents** (A–G below), all **fixed** (E28 resolved in Phase 3 — the per_task overhead split is now measured, not inferred; its re-measurement surfaced E31; the D28 hedge work surfaced E32, a post-hoc verdict relabel caught in review, then E33 — a budget that wedged shut — E34 — an estimator that censored its own tail — E35 — a hash used as an RNG whose clustered draws were caught before use — E36 — the E33 wedge reintroduced by the E32 concurrency change, caught only by CI `-race` — E37 — a warmth cache shared across sweep cells that starved the estimator and masked the gap rule, caught by instrumenting instead of theorising — and E38/E39, two Part-C dev-experience papercuts, an empty env var that crashed the budget guard and a dry-run that printed the wrong max_tokens — and E40, the first D29 `gen_tasks --go` run crashing on a 503 with no retry and no partial persistence, now retry-bounded-against-budget and resumable — and E41, two papercuts the first clean-stop retry run exposed: the dirty-tree guard blocking `--resume` on the run's own untracked output, and a validator that called an empty run "0/0 pass"). A
+**This log holds 81 incidents** (A–G below), all **fixed** (E28 resolved in Phase 3 — the per_task overhead split is now measured, not inferred; its re-measurement surfaced E31; the D28 hedge work surfaced E32, a post-hoc verdict relabel caught in review, then E33 — a budget that wedged shut — E34 — an estimator that censored its own tail — E35 — a hash used as an RNG whose clustered draws were caught before use — E36 — the E33 wedge reintroduced by the E32 concurrency change, caught only by CI `-race` — E37 — a warmth cache shared across sweep cells that starved the estimator and masked the gap rule, caught by instrumenting instead of theorising — and E38/E39, two Part-C dev-experience papercuts, an empty env var that crashed the budget guard and a dry-run that printed the wrong max_tokens — and E40, the first D29 `gen_tasks --go` run crashing on a 503 with no retry and no partial persistence, now retry-bounded-against-budget and resumable — and E41, two papercuts the first clean-stop retry run exposed: the dirty-tree guard blocking `--resume` on the run's own untracked output, and a validator that called an empty run "0/0 pass" — and E42, the E41 guard fix proving incomplete because `git status --porcelain` collapses a fully-untracked dir to `?? evals/tasks/`, caught only on a real `--resume` because the E41 tests used synthetic porcelain, now fixed with `-uall` and a real-git test). A
 separate **Findings** section records a discovery that was not a bug, and a **Guardrails**
 section records the checks that caught problems by design. Counts match the summary table.
 
@@ -779,6 +779,15 @@ section records the checks that caught problems by design. Counts match the summ
 - **Lesson:** "A guard must exempt the job's own in-progress output, or it fights its own resume; and a validator over an empty input must fail loudly, never report a vacuous pass."
 - **Status:** **fixed** (Phase 4) · **Severity:** dev-experience · **Category:** dev-experience (tooling papercuts; no data affected — still pre-generation).
 
+### E42 — E41 guard fix incomplete: `git status --porcelain` collapses untracked dirs
+- **Phase/step:** Phase 4 (D29, first real `--resume` attempt after the E41 fix).
+- **Symptom:** `--resume` still aborted with "dirty tree". The E41 guard (`_dirty_outside_candidates`) exempts paths under `evals/tasks/candidates/`, but plain `git status --porcelain` **collapses a fully-untracked directory to a single entry** — it printed `?? evals/tasks/`, which does **not** start with `evals/tasks/candidates/`, so the guard flagged the tree and blocked the resume. (When `evals/tasks/` has no tracked contents yet, git reports the whole dir, not the file.)
+- **Detected:** the first real `--resume` attempt (the E41 unit tests had *passed*).
+- **Root cause:** the E41 tests fed the parser **synthetic** porcelain with expanded per-file paths (`?? evals/tasks/candidates/x.jsonl`), which git never actually emits for a fully-untracked dir under the default untracked mode. The parser was correct for input git doesn't produce.
+- **Fix:** call `git status --porcelain --untracked-files=all`, which lists every untracked file individually (`?? evals/tasks/candidates/<file>`) instead of collapsing the directory, so the candidates exemption matches. Added a test that runs **real git** in a temp repo (init, commit, create an untracked `evals/tasks/candidates/x.jsonl` → guard clean; then touch a tracked file → dirty), plus a monkeypatched case with the collapsed `?? evals/tasks/` line proving `-uall` is what prevents the false flag.
+- **Lesson:** "Test a parser of a tool's output against the **real tool**, not a hand-written sample — the sample encodes your assumption about the format, which is exactly what the bug was."
+- **Status:** **fixed** (Phase 4) · **Severity:** dev-experience · **Category:** dev-experience (guard completeness; no data affected — still pre-generation).
+
 ## F · Provider protocol
 
 ### F1 — Gemini follow-up turns failed (the thought-signature saga)
@@ -953,6 +962,7 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | E39 | ttft-trace dry-run showed max_tokens 1024 not the 16 it sends | dev-experience | dev-experience | fixed | Phase 3 (plan carries max_tokens) |
 | E40 | gen_tasks crashed on a 503 — no retry, no partial persistence | dev-experience | dev-experience | fixed | Phase 4 (retry-bounded + resumable) |
 | E41 | dirty guard blocked --resume on its own output; validator OK'd 0/0; blind 5xx log | dev-experience | dev-experience | fixed | Phase 4 (candidates-exempt guard, empty-file error, provider-message log) |
+| E42 | E41 guard incomplete — porcelain collapses untracked dir to `?? evals/tasks/` | dev-experience | dev-experience | fixed | Phase 4 (`--untracked-files=all` + real-git test) |
 | F1 | Gemini follow-up died (thought_signature) | protocol | correctness | fixed | `2c53068`→`d5cf2cf`→`176e97d`/`786ac4b` |
 | F2 | Groq llama-3.3-70b unavailable → gpt-oss-20b | protocol | correctness | fixed | `5106256` |
 | F3 | full_catalog infeasible on Groq TPM → M2 on Gemini | protocol | data-integrity | fixed | `5106256`/`126f4c4` |

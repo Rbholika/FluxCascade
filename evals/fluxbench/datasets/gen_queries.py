@@ -162,14 +162,20 @@ def provider_error_summary(resp: httpx.Response) -> str:
     return f"HTTP {resp.status_code}: {msg}" if msg else f"HTTP {resp.status_code}"
 
 
-def call_gemini(client: httpx.Client, model: str, api_key: str, prompt: str) -> dict:
+def call_gemini(client: httpx.Client, model: str, api_key: str, prompt: str,
+                timeout: float = 60.0) -> dict:
+    """POST one prompt to Gemini. `timeout` is the per-request read timeout; the
+    default (60s) is unchanged for existing callers. A caller that sends long
+    prompts under provider load may raise it (gen_tasks uses 180s). NOTE: a
+    timed-out request may already have reached the provider and so may still count
+    against its daily quota, and it always counts against our runtime budget."""
     url = GEMINI_URL.format(model=model)
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
     # Key travels in a header, not the URL, so it never lands in logs.
-    r = client.post(url, headers={"x-goog-api-key": api_key}, json=body, timeout=60.0)
+    r = client.post(url, headers={"x-goog-api-key": api_key}, json=body, timeout=timeout)
     if r.status_code == 429:
         retry = r.headers.get("retry-after")
         raise RateLimited(float(retry) if retry else None, provider_error_summary(r))

@@ -8,6 +8,8 @@ and fail-fast on a non-429 4xx. Sleep is stubbed so tests are instant.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 
 import httpx
 import pytest
@@ -132,6 +134,42 @@ def test_dirty_check_flags_changes_elsewhere(monkeypatch):
 def test_dirty_check_clean_tree(monkeypatch):
     monkeypatch.setattr(gt.subprocess, "run", lambda *a, **k: _FakeProc(""))
     assert gt._dirty_outside_candidates() is False
+
+
+# --- E42: plain --porcelain collapses an untracked dir; -uall is what saves us --
+
+def test_dirty_check_collapsed_untracked_dir_would_flag(monkeypatch):
+    # Plain `git status --porcelain` emits ONE collapsed entry for a fully-untracked
+    # evals/tasks/ tree: `?? evals/tasks/`. It does NOT start with the candidates
+    # prefix, so the guard wrongly flags the tree — the E42 bug. The real call uses
+    # --untracked-files=all, which lists each file under candidates/ individually.
+    monkeypatch.setattr(gt.subprocess, "run", lambda *a, **k: _FakeProc("?? evals/tasks/\n"))
+    assert gt._dirty_outside_candidates() is True
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not on PATH")
+def test_dirty_check_against_real_git(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "evals" / "tasks" / "candidates").mkdir(parents=True)
+    tracked = repo / "keep.txt"
+    tracked.write_text("hi\n", encoding="utf-8")
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    git("add", "keep.txt")
+    git("commit", "-q", "-m", "init")
+    # Fully-untracked candidates dir: plain --porcelain would collapse it to
+    # `?? evals/tasks/`; -uall (the real call) expands it to the file below.
+    (repo / "evals" / "tasks" / "candidates" / "x.jsonl").write_text("{}\n", encoding="utf-8")
+    monkeypatch.chdir(repo)
+    assert gt._dirty_outside_candidates() is False    # candidates-only -> clean, resume allowed
+
+    tracked.write_text("changed\n", encoding="utf-8")
+    assert gt._dirty_outside_candidates() is True     # a tracked change still aborts
 
 
 # --- E41 (3): the provider's status + message is surfaced on a transient error -

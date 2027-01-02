@@ -54,6 +54,7 @@ DEFAULT_MODEL = "gemini-3.8-flash"
 DEFAULT_BUDGET = 6          # planned requests with no retries (6 batches)
 MAX_ATTEMPTS = 3            # per batch: 1 try + up to 2 retries on a transient error
 BACKOFFS = (15.0, 45.0)     # seconds to wait after attempt 1, then attempt 2 (Retry-After wins)
+GEN_TIMEOUT = 180.0         # read timeout: long prompts time out at 60s under provider load
 # A partial candidates file (and its .progress.json) is written INTO this path and
 # is untracked, so it would trip the dirty-tree guard and make --resume impossible.
 # We ignore only this path for the gen_tasks dirty check; the progress file's
@@ -63,9 +64,14 @@ CANDIDATES_REL = "evals/tasks/candidates/"
 
 def _dirty_outside_candidates() -> bool:
     """True if the tree has uncommitted changes in any tracked path OTHER than
-    evals/tasks/candidates/ (git status --porcelain already hides ignored paths)."""
-    r = subprocess.run(["git", "status", "--porcelain"], capture_output=True,
-                       text=True, timeout=10, check=False)
+    evals/tasks/candidates/ (git status --porcelain already hides ignored paths).
+
+    --untracked-files=all is REQUIRED: plain --porcelain COLLAPSES a fully-untracked
+    directory to one entry (`?? evals/tasks/`), which does NOT start with the
+    candidates prefix, so the partial-run output would wrongly flag the tree and
+    block --resume (E42). -uall lists each untracked file individually instead."""
+    r = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                       capture_output=True, text=True, timeout=10, check=False)
     for line in r.stdout.splitlines():
         if not line.strip():
             continue
@@ -206,15 +212,18 @@ def _write_progress(path: Path, *, sha: str, model: str, fp: str,
 def _call_with_retries(client: httpx.Client, model: str, api_key: str, prompt: str,
                        *, spend, sleep) -> dict:
     """Call Gemini for one batch, retrying ONLY transient failures (5xx, 429,
-    transport) up to MAX_ATTEMPTS. Every attempt calls spend() first, so it counts
-    against the runtime budget and can raise BudgetExhausted mid-retry. A non-429
-    4xx / auth error fails fast (BatchFailed, no retry)."""
+    ReadTimeout/transport) up to MAX_ATTEMPTS. Every attempt calls spend() first,
+    so it counts against the runtime budget and can raise BudgetExhausted mid-retry.
+    A non-429 4xx / auth error fails fast (BatchFailed, no retry). The read timeout
+    is raised to GEN_TIMEOUT (180s) because long prompts time out at 60s under
+    provider load; a timed-out attempt may still count against the provider's daily
+    quota, and always counts against our runtime budget."""
     last = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         spend()  # counts this attempt; raises BudgetExhausted if the cap is hit
         wait: float | None = None
         try:
-            return call_gemini(client, model, api_key, prompt)
+            return call_gemini(client, model, api_key, prompt, timeout=GEN_TIMEOUT)
         except PolicyError as e:
             raise BatchFailed(f"auth/policy error (4xx, no retry): {e}") from e
         except RateLimited as e:
