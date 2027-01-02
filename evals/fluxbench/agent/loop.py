@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..datasets import equivalences
-from ..tools import World, call_tool
+from ..tools import World, call_tool, world_sql_has_rows
 from .catalog_tools import full_candidate_tools
 from .client import ChatResult, GatewayClient
 
@@ -131,6 +131,17 @@ def _check(assertion: dict, world: World, answer: str) -> bool:
         # "95th percentile"). Formatting-only, never a paraphrase/LLM judge (D20).
         ans = answer.lower()
         return any(v in ans for v in equivalences.answer_equivalents(assertion.get("text", "")))
+    if kind == "entity_exists":
+        # memory KG: an entity with this exact name was created.
+        return any(e.get("name") == assertion.get("name") for e in world.entities)
+    if kind == "observation_contains":
+        # memory KG: an entity has an observation containing this text (case-insensitive).
+        nm, txt = assertion.get("entity"), assertion.get("text", "").lower()
+        return any(e.get("name") == nm and any(txt in o.lower() for o in e.get("observations", []))
+                   for e in world.entities)
+    if kind == "sql_row_exists":
+        # sqlite/postgres: the given SELECT returns ≥1 row against the task's World DB.
+        return world_sql_has_rows(world, assertion.get("query", ""), assertion.get("db", "sqlite"))
     return False
 
 

@@ -11,21 +11,31 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+# The real catalog (verbatim schemas) lives two levels up under data/mcp_real.
+CATALOG_DIR = Path(__file__).resolve().parents[2] / "data" / "mcp_real"
 
 
 @dataclass
 class World:
-    """A task's mutable world. Fixtures are read-only; writes land in these lists
-    so final-state assertions have deterministic ground truth to check."""
+    """A task's mutable world. Seed fixtures are read-only; writes land in these
+    containers so final-state assertions have deterministic ground truth to check."""
     incidents: list[dict] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)
     calls: list[dict] = field(default_factory=list)  # every (name, args) executed
+    entities: list[dict] = field(default_factory=list)  # memory KG: {name, entityType, observations}
+    relations: list[dict] = field(default_factory=list)  # memory KG relations
+    # Lazily-created in-memory SQLite connections, keyed by fixture name
+    # ("sqlite", "postgres"). Not a plain field() default so each World gets its
+    # own dict; seeded on first touch from db_<key>.sql (see _world_db).
+    dbs: dict[str, sqlite3.Connection] = field(default_factory=dict)
 
     def tool_names_called(self) -> list[str]:
         return [c["name"] for c in self.calls]
@@ -139,6 +149,255 @@ def _t_slack_post_message(world: World, args: dict) -> dict:
     return {"ok": True, "ts": f"171{len(world.messages):07d}.000", **msg}
 
 
+# ---- extra servers (option 2): real verbatim schemas, mocked behaviour --------
+# These make the SCORED run executable across ≥10 servers (D29 amendment): the
+# reference agent runs every tool through this layer, so a task on an unmocked
+# tool could not be scored at all. Schemas are loaded verbatim from the catalog
+# (_cat, below) — the model sees the real tools; only behaviour is mocked here.
+
+# time: a FIXED mock clock so outputs are deterministic (not a real tz service).
+# A small hand-set offset table (minutes east of UTC) covers the zones tasks use;
+# an unknown zone is treated as UTC and flagged, never guessed from a tz database.
+_NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+_TZ_OFFSETS = {
+    "UTC": 0, "Etc/UTC": 0, "Europe/London": 0, "Europe/Berlin": 60,
+    "America/New_York": -300, "America/Los_Angeles": -480,
+    "Asia/Tokyo": 540, "Asia/Kolkata": 330,
+}
+
+
+def _tz(name: str) -> tuple[int, bool]:
+    """(offset-minutes, known?) for a zone name; unknown -> UTC, known=False."""
+    if name in _TZ_OFFSETS:
+        return _TZ_OFFSETS[name], True
+    return 0, False
+
+
+def _iso(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _t_get_current_time(world: World, args: dict) -> dict:
+    tz = str(args.get("timezone") or "UTC")
+    off, known = _tz(tz)
+    local = _NOW + timedelta(minutes=off)
+    return {"timezone": tz, "datetime": _iso(local.replace(tzinfo=timezone(timedelta(minutes=off)))),
+            "is_dst": False, "known_timezone": known, "note": "fixed mock clock"}
+
+
+def _t_convert_time(world: World, args: dict) -> dict:
+    t = str(args.get("time", "")).strip()
+    src, _ = _tz(str(args.get("source_timezone") or "UTC"))
+    tgt, tgt_known = _tz(str(args.get("target_timezone") or "UTC"))
+    try:
+        parts = [int(p) for p in t.split(":")[:3]] + [0, 0, 0]
+        hh, mm, ss = parts[0], parts[1], parts[2]
+    except ValueError:
+        return {"error": f"bad time {t!r}; expected HH:MM[:SS]"}
+    base = _NOW.replace(hour=0, minute=0, second=0) + timedelta(hours=hh, minutes=mm, seconds=ss)
+    converted = base + timedelta(minutes=(tgt - src))
+    return {"source": t, "source_timezone": args.get("source_timezone"),
+            "target_timezone": args.get("target_timezone"),
+            "converted_time": converted.strftime("%H:%M:%S"), "known_target": tgt_known}
+
+
+def _t_get_time_ago(world: World, args: dict) -> dict:
+    tz = str(args.get("timezone") or "UTC")
+    off, known = _tz(tz)
+    delta = timedelta(days=int(args.get("days_ago", 0) or 0),
+                      hours=int(args.get("hours_ago", 0) or 0),
+                      minutes=int(args.get("minutes_ago", 0) or 0),
+                      seconds=int(args.get("seconds_ago", 0) or 0))
+    local = (_NOW - delta) + timedelta(minutes=off)
+    return {"timezone": tz, "datetime": _iso(local.replace(tzinfo=timezone(timedelta(minutes=off)))),
+            "known_timezone": known, "note": "fixed mock clock"}
+
+
+# memory: a knowledge graph over world.entities / world.relations.
+
+def _entity(world: World, name: str) -> dict | None:
+    return next((e for e in world.entities if e["name"] == name), None)
+
+
+def _t_create_entities(world: World, args: dict) -> dict:
+    created, skipped = [], []
+    for ent in args.get("entities", []) or []:
+        name = str(ent.get("name", ""))
+        if not name or _entity(world, name):
+            skipped.append(name)
+            continue
+        world.entities.append({"name": name, "entityType": str(ent.get("entityType", "")),
+                               "observations": [str(o) for o in ent.get("observations", []) or []]})
+        created.append(name)
+    return {"created": created, "skipped": skipped}
+
+
+def _t_add_observations(world: World, args: dict) -> dict:
+    obs = args.get("observations", []) or []
+    missing = [str(o.get("entityName", "")) for o in obs if not _entity(world, str(o.get("entityName", "")))]
+    if missing:  # verbatim contract: the whole call fails, nothing saved
+        return {"error": f"entities not found: {missing}; nothing was saved"}
+    added = []
+    for o in obs:
+        e = _entity(world, str(o["entityName"]))
+        for c in o.get("contents", []) or []:
+            e["observations"].append(str(c))
+            added.append({"entityName": e["name"], "content": str(c)})
+    return {"added": added}
+
+
+def _t_read_graph(world: World, args: dict) -> dict:
+    types = set(args.get("entityTypes") or [])
+    lim = args.get("observationLimit")
+    ents = [e for e in world.entities if not types or e["entityType"] in types]
+    def shape(e: dict) -> dict:
+        if lim == 0:
+            return {"name": e["name"], "entityType": e["entityType"], "observationCount": len(e["observations"])}
+        obs = e["observations"][:lim] if isinstance(lim, int) else e["observations"]
+        return {"name": e["name"], "entityType": e["entityType"], "observations": obs}
+    return {"entities": [shape(e) for e in ents], "relations": list(world.relations)}
+
+
+def _t_search_nodes(world: World, args: dict) -> dict:
+    q = str(args.get("query", "")).lower()
+    lim = args.get("limit")
+    hits = [e for e in world.entities
+            if q in e["name"].lower() or q in e["entityType"].lower()
+            or any(q in o.lower() for o in e["observations"])]
+    if isinstance(lim, int):
+        hits = hits[:lim]
+    return {"entities": hits, "relations": [r for r in world.relations
+            if any(h["name"] in (r.get("from"), r.get("to")) for h in hits)]}
+
+
+def _t_open_nodes(world: World, args: dict) -> dict:
+    names = [str(n) for n in args.get("names", []) or []]
+    ents = [e for e in world.entities if e["name"] in names]
+    return {"entities": ents, "relations": [r for r in world.relations
+            if r.get("from") in names or r.get("to") in names]}
+
+
+# sqlite / postgres: real in-memory SQLite, seeded from a fixture once per World.
+
+def _world_db(world: World, which: str) -> sqlite3.Connection:
+    conn = world.dbs.get(which)
+    if conn is None:
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript((FIXTURES / f"db_{which}.sql").read_text(encoding="utf-8"))
+        conn.commit()
+        world.dbs[which] = conn
+    return conn
+
+
+def _rows(cur: sqlite3.Cursor) -> list[dict]:
+    cols = [c[0] for c in cur.description] if cur.description else []
+    return [dict(zip(cols, r, strict=False)) for r in cur.fetchall()]
+
+
+def _first_kw(q: str) -> str:
+    return q.lstrip().split(None, 1)[0].lower() if q.strip() else ""
+
+
+def _sqlite_read(world: World, args: dict) -> dict:
+    q = str(args.get("query", ""))
+    if _first_kw(q) not in ("select", "with", "pragma"):
+        return {"error": "read_query only runs SELECT/WITH/PRAGMA"}
+    try:
+        return {"rows": _rows(_world_db(world, "sqlite").execute(q))}
+    except sqlite3.Error as e:
+        return {"error": str(e)}
+
+
+def _sqlite_write(world: World, args: dict) -> dict:
+    q = str(args.get("query", ""))
+    if _first_kw(q) not in ("insert", "update", "delete"):
+        return {"error": "write_query only runs INSERT/UPDATE/DELETE"}
+    try:
+        conn = _world_db(world, "sqlite")
+        cur = conn.execute(q)
+        conn.commit()
+        return {"affected_rows": cur.rowcount}
+    except sqlite3.Error as e:
+        return {"error": str(e)}
+
+
+def _sqlite_create_table(world: World, args: dict) -> dict:
+    q = str(args.get("query", ""))
+    if _first_kw(q) != "create":
+        return {"error": "create_table only runs CREATE"}
+    try:
+        conn = _world_db(world, "sqlite")
+        conn.execute(q)
+        conn.commit()
+        return {"ok": True}
+    except sqlite3.Error as e:
+        return {"error": str(e)}
+
+
+def _sqlite_list_tables(world: World, args: dict) -> dict:
+    rows = _rows(_world_db(world, "sqlite").execute(
+        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"))
+    return {"tables": [r["name"] for r in rows]}
+
+
+def _sqlite_describe_table(world: World, args: dict) -> dict:
+    name = str(args.get("table_name", ""))
+    if not name.replace("_", "").isalnum():  # guard against injection in PRAGMA
+        return {"error": f"bad table name {name!r}"}
+    rows = _rows(_world_db(world, "sqlite").execute(f"PRAGMA table_info({name})"))
+    return {"table": name, "columns": rows}
+
+
+def _postgres_query(world: World, args: dict) -> dict:
+    q = str(args.get("sql", ""))
+    if _first_kw(q) not in ("select", "with"):
+        return {"error": "query is read-only (SELECT/WITH only)"}
+    try:
+        return {"rows": _rows(_world_db(world, "postgres").execute(q))}
+    except sqlite3.Error as e:
+        return {"error": str(e)}
+
+
+# fetch / brave-search: fixed deterministic pages and results.
+
+def _t_fetch(world: World, args: dict) -> dict:
+    url = str(args.get("url", ""))
+    pages = _load("pages.json")
+    if url not in pages:
+        return {"error": f"no such page {url}", "url": url}
+    content = pages[url]["content"]
+    start = int(args.get("start_index", 0) or 0)
+    maxlen = int(args.get("max_length", 5000) or 5000)
+    chunk = content[start:start + maxlen]
+    return {"url": url, "title": pages[url]["title"], "content": chunk,
+            "truncated": start + maxlen < len(content)}
+
+
+def _brave_results(kind: str, query: str) -> list[dict]:
+    table = _load("search.json").get(kind, {})
+    ql = query.lower()
+    for key, results in table.items():
+        if key in ql or ql in key:
+            return results
+    return []
+
+
+def _t_brave_web_search(world: World, args: dict) -> dict:
+    q = str(args.get("query", ""))
+    n = int(args.get("count", 10) or 10)
+    return {"query": q, "results": _brave_results("web", q)[:n]}
+
+
+def _t_brave_local_search(world: World, args: dict) -> dict:
+    q = str(args.get("query", ""))
+    n = int(args.get("count", 5) or 5)
+    local = _brave_results("local", q)
+    # Verbatim contract: local search falls back to web when no local results.
+    return {"query": q, "results": (local or _brave_results("web", q))[:n],
+            "fell_back_to_web": not local}
+
+
 @dataclass
 class ToolSpec:
     name: str
@@ -153,6 +412,25 @@ def _p(**props: str) -> dict:
     """Shorthand for a flat object schema of string params."""
     return {"type": "object",
             "properties": {k: {"type": "string", "description": v} for k, v in props.items()}}
+
+
+def _cat(server: str, name: str) -> tuple[str, dict]:
+    """Return the REAL, verbatim (description, inputSchema) for a catalog tool
+    (B2: the mock offers the real schema; only behaviour is mocked). Read from
+    evals/data/mcp_real so a mock schema can never drift from the catalog the
+    model is actually shown; a test asserts the match."""
+    doc = json.loads((CATALOG_DIR / f"{server}.json").read_text(encoding="utf-8"))
+    for t in doc["tools"]:
+        if t["name"] == name:
+            return t.get("description", ""), (t.get("inputSchema") or {"type": "object", "properties": {}})
+    raise KeyError(f"{server}__{name} not found in catalog")
+
+
+def _rt(qid: str, func: Callable[[World, dict], Any], *, mutates: bool = False) -> ToolSpec:
+    """Build a ToolSpec whose schema is the real catalog schema for `qid`."""
+    server, name = qid.split("__", 1)
+    desc, params = _cat(server, name)
+    return ToolSpec(qid, desc, params, func, mutates=mutates)
 
 
 REGISTRY: dict[str, ToolSpec] = {
@@ -180,8 +458,38 @@ REGISTRY: dict[str, ToolSpec] = {
                  _p(path="absolute or repo path"), _t_read_file),
         ToolSpec("slack__slack_post_message", "Post a message to a Slack channel.",
                  _p(channel="#channel", text="message body"), _t_slack_post_message, mutates=True),
+        # --- option-2 servers: real verbatim schemas (_rt), mocked behaviour ---
+        _rt("time__get_current_time", _t_get_current_time),
+        _rt("time__convert_time", _t_convert_time),
+        _rt("time__get_time_ago", _t_get_time_ago),
+        _rt("memory__create_entities", _t_create_entities, mutates=True),
+        _rt("memory__add_observations", _t_add_observations, mutates=True),
+        _rt("memory__read_graph", _t_read_graph),
+        _rt("memory__search_nodes", _t_search_nodes),
+        _rt("memory__open_nodes", _t_open_nodes),
+        _rt("sqlite__read_query", _sqlite_read),
+        _rt("sqlite__write_query", _sqlite_write, mutates=True),
+        _rt("sqlite__create_table", _sqlite_create_table, mutates=True),
+        _rt("sqlite__list_tables", _sqlite_list_tables),
+        _rt("sqlite__describe_table", _sqlite_describe_table),
+        _rt("postgres__query", _postgres_query),
+        _rt("fetch__fetch", _t_fetch),
+        _rt("brave-search__brave_web_search", _t_brave_web_search),
+        _rt("brave-search__brave_local_search", _t_brave_local_search),
     ]
 }
+
+
+def world_sql_has_rows(world: World, query: str, which: str = "sqlite") -> bool:
+    """True iff `query` (a SELECT) returns ≥1 row against the task's World DB.
+    Used by the `sql_row_exists` final-state assertion. Seeds the DB on first
+    touch, so it works for read-only facts and for rows a write tool created."""
+    if _first_kw(query) not in ("select", "with"):
+        return False
+    try:
+        return len(_world_db(world, which).execute(query).fetchall()) > 0
+    except sqlite3.Error:
+        return False
 
 
 def tool_schemas() -> list[dict]:

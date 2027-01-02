@@ -1,0 +1,14 @@
+{
+  "https://status.example.com/incidents/INC-204": {
+    "title": "INC-204 — API latency regression",
+    "content": "# INC-204 — API latency regression\n\nStatus: resolved\nImpact: p95 latency on the api service rose to 1200ms for 35 minutes.\nRoot cause: a missing index on the orders table.\nResolution: added index idx_orders_created; latency returned to ~180ms.\n"
+  },
+  "https://docs.example.com/runbooks/5xx": {
+    "title": "Runbook: investigating 5xx spikes",
+    "content": "# Runbook: 5xx spikes\n\n1. Check grafana loki logs for ERROR lines.\n2. Correlate with recent deploys.\n3. If a deploy is implicated, roll back with `deploy rollback <service>`.\n"
+  },
+  "https://example.com/": {
+    "title": "Example Domain",
+    "content": "# Example Domain\n\nThis domain is for use in illustrative examples in documents. You may use this domain in literature without prior coordination or asking for permission.\n"
+  }
+}

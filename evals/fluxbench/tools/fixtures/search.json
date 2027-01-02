@@ -1,0 +1,23 @@
+{
+  "web": {
+    "opentelemetry collector config": [
+      {"title": "OpenTelemetry Collector Configuration", "url": "https://opentelemetry.io/docs/collector/configuration/", "description": "Configure receivers, processors and exporters in the OpenTelemetry Collector."},
+      {"title": "otelcol config reference", "url": "https://opentelemetry.io/docs/collector/config/", "description": "Reference for the collector config file."}
+    ],
+    "postgres connection pool sizing": [
+      {"title": "Tuning PostgreSQL connection pools", "url": "https://www.postgresql.org/docs/current/runtime-config-connection.html", "description": "max_connections and pooling guidance for PostgreSQL."}
+    ],
+    "kubernetes rollout restart": [
+      {"title": "kubectl rollout restart", "url": "https://kubernetes.io/docs/reference/kubectl/", "description": "Restart a deployment's pods without changing its spec."}
+    ]
+  },
+  "local": {
+    "coffee near downtown": [
+      {"title": "Blue Bottle Coffee", "url": "https://maps.example.com/bluebottle", "description": "Coffee shop, 0.2mi, open until 7pm, rating 4.6"},
+      {"title": "Ritual Coffee Roasters", "url": "https://maps.example.com/ritual", "description": "Coffee shop, 0.4mi, open until 8pm, rating 4.5"}
+    ],
+    "hardware store near warehouse": [
+      {"title": "City Hardware Supply", "url": "https://maps.example.com/cityhardware", "description": "Hardware store, 0.6mi, open until 6pm, rating 4.2"}
+    ]
+  }
+}

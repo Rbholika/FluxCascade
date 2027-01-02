@@ -1,0 +1,174 @@
+"""Tests for the D29 task-set tooling (validator + oracle replay + freeze guard).
+
+Offline and deterministic — no LLM, no gateway. Uses small hand-written task
+fixtures over the mock world. Confirms: the pinned quota totals; valid tasks pass
+schema + oracle; the validator catches unmockable tools, wrong tool counts, bad
+assertions and near-dups; the oracle fails a self-inconsistent task; and freeze
+refuses without decisions or when a kept task fails its gate.
+"""
+from __future__ import annotations
+
+from collections import Counter
+
+import pytest
+from fluxbench import taskgen
+from fluxbench.agent.catalog_tools import full_candidate_tools
+
+CATALOG_IDS = {t["function"]["name"] for t in full_candidate_tools()}
+DEV = taskgen.load_dev_tasks()
+
+
+def _sqlite_task(**over) -> dict:
+    t = {
+        "id": "close_stale_ticket", "synthetic": True, "server": "sqlite", "difficulty": "medium",
+        "intent": "Close the slow-dashboard ticket.",
+        "user": "Mark the slow dashboard load ticket as closed.", "role": "developer", "max_turns": 5,
+        "expected_tool_calls": ["sqlite__read_query", "sqlite__write_query"],
+        "final_state": [
+            {"kind": "tool_called", "name": "sqlite__write_query"},
+            {"kind": "sql_row_exists", "query": "SELECT 1 FROM tickets WHERE id=2 AND status='closed'"},
+        ],
+        "mock_script": {"steps": [
+            {"tool": "sqlite__read_query", "arguments": "{\"query\":\"SELECT id,status FROM tickets\"}"},
+            {"tool": "sqlite__write_query", "arguments": "{\"query\":\"UPDATE tickets SET status='closed' WHERE id=2\"}"},
+            {"text": "Ticket 2 (slow dashboard load) is now closed."},
+        ]},
+    }
+    t.update(over)
+    return t
+
+
+def _memory_task(**over) -> dict:
+    t = {
+        "id": "record_incident_note", "synthetic": True, "server": "memory", "difficulty": "easy",
+        "intent": "Record an incident note in the graph.",
+        "user": "Save a note that INC-55 was caused by a cache stampede.", "role": "sre", "max_turns": 5,
+        "expected_tool_calls": ["memory__create_entities"],
+        "final_state": [
+            {"kind": "entity_exists", "name": "INC-55"},
+            {"kind": "observation_contains", "entity": "INC-55", "text": "cache stampede"},
+        ],
+        "mock_script": {"steps": [
+            {"tool": "memory__create_entities",
+             "arguments": "{\"entities\":[{\"name\":\"INC-55\",\"entityType\":\"incident\",\"observations\":[\"cache stampede after deploy\"]}]}"},
+            {"text": "Recorded INC-55."},
+        ]},
+    }
+    t.update(over)
+    return t
+
+
+def _ok(task: dict) -> list[str]:
+    return taskgen.validate_task(task, catalog_ids=CATALOG_IDS, dev_tasks=DEV)
+
+
+# ---- quota -----------------------------------------------------------------
+
+def test_quota_slots_match_pinned_totals():
+    assert len(taskgen.QUOTA_SLOTS) == 24
+    per_server = Counter(s for s, _ in taskgen.QUOTA_SLOTS)
+    assert dict(per_server) == taskgen.PRIMARY_QUOTA
+    per_diff = Counter(d for _, d in taskgen.QUOTA_SLOTS)
+    assert dict(per_diff) == taskgen.DIFFICULTY_QUOTA
+    multi = sum(1 for _, d in taskgen.QUOTA_SLOTS if d in ("medium", "hard"))
+    assert multi == 16  # >= 67% multi-tool
+
+
+# ---- validation: good ------------------------------------------------------
+
+def test_valid_tasks_pass_validation_and_oracle():
+    for t in (_sqlite_task(), _memory_task()):
+        assert _ok(t) == [], t["id"]
+        passed, why = taskgen.oracle_replay(t)
+        assert passed, f"{t['id']}: {why}"
+
+
+# ---- validation: failures --------------------------------------------------
+
+def test_rejects_unmockable_catalog_tool():
+    # git__git_status is a real catalog id but is NOT mock-backed -> unscorable.
+    t = _sqlite_task(server="git", expected_tool_calls=["git__git_status"], difficulty="easy",
+                     mock_script={"steps": [{"tool": "git__git_status", "arguments": "{}"},
+                                            {"text": "clean"}]},
+                     final_state=[{"kind": "tool_called", "name": "git__git_status"}])
+    errs = _ok(t)
+    assert any("not mock-backed" in e for e in errs), errs
+
+
+def test_rejects_wrong_tool_count_for_difficulty():
+    t = _sqlite_task(difficulty="easy")  # easy but 2 tools
+    assert any("must call 1 distinct tool" in e for e in _ok(t))
+
+
+def test_rejects_unknown_assertion_kind_and_missing_key():
+    t = _memory_task(final_state=[{"kind": "teleport", "name": "x"},
+                                  {"kind": "entity_exists"}])  # missing 'name'
+    errs = _ok(t)
+    assert any("unknown assertion kind" in e for e in errs)
+    assert any("missing key 'name'" in e for e in errs)
+
+
+def test_rejects_near_duplicate_of_dev_task():
+    # Reuse a dev task's own wording -> high word-set Jaccard.
+    dev0 = DEV[0]
+    t = _sqlite_task(id="dupe", user=dev0.get("user", ""), intent=dev0.get("intent", ""))
+    assert any("near-duplicate" in e for e in _ok(t))
+
+
+def test_rejects_script_tools_not_matching_expected():
+    t = _sqlite_task(expected_tool_calls=["sqlite__read_query", "sqlite__list_tables"])
+    assert any("mock_script tools" in e for e in _ok(t))
+
+
+# ---- oracle ----------------------------------------------------------------
+
+def test_oracle_fails_when_final_state_unsatisfied():
+    # Script closes id=2 but the assertion demands id=2 is still 'open'.
+    t = _sqlite_task(final_state=[
+        {"kind": "sql_row_exists", "query": "SELECT 1 FROM tickets WHERE id=2 AND status='open'"}])
+    assert _ok(t) == []          # structurally valid
+    passed, why = taskgen.oracle_replay(t)
+    assert not passed and "assertion failed" in why
+
+
+# ---- freeze ----------------------------------------------------------------
+
+def test_freeze_refuses_without_every_decision(tmp_path):
+    tasks = [_sqlite_task(), _memory_task()]
+    with pytest.raises(ValueError, match="no reviewer decision"):
+        taskgen.freeze(tasks, {"close_stale_ticket": "keep"},  # memory task undecided
+                       catalog_ids=CATALOG_IDS, dev_tasks=DEV, out_dir=tmp_path)
+
+
+def test_freeze_refuses_kept_task_that_fails_oracle(tmp_path):
+    bad = _sqlite_task(id="bad", final_state=[
+        {"kind": "sql_row_exists", "query": "SELECT 1 FROM tickets WHERE id=2 AND status='open'"}])
+    with pytest.raises(ValueError, match="fails its gate"):
+        taskgen.freeze([bad], {"bad": "keep"}, catalog_ids=CATALOG_IDS, dev_tasks=DEV, out_dir=tmp_path)
+
+
+def test_freeze_writes_kept_and_drops(tmp_path):
+    tasks = [_sqlite_task(), _memory_task(), _sqlite_task(id="to_drop")]
+    res = taskgen.freeze(
+        tasks,
+        {"close_stale_ticket": "keep", "record_incident_note": "keep", "to_drop": "drop: redundant"},
+        catalog_ids=CATALOG_IDS, dev_tasks=DEV, out_dir=tmp_path)
+    assert res["kept"] == 2 and res["dropped"] == 1
+    assert (tmp_path / "close_stale_ticket.json").exists()
+    assert (tmp_path / "record_incident_note.json").exists()
+    assert not (tmp_path / "to_drop.json").exists()
+    drops = (tmp_path / "drops.jsonl").read_text(encoding="utf-8")
+    assert "to_drop" in drops and "redundant" in drops
+
+
+# ---- gen_tasks plan (pure parts; no LLM) -----------------------------------
+
+def test_gen_tasks_plan_is_six_batches_and_gold_eligible_excludes_noncatalog():
+    import scripts.gen_tasks as gt
+    bs = gt.batches()
+    assert len(bs) == 6 and all(len(b) == 4 for b in bs)
+    assert "planned LLM requests = 6" in gt.plan_text()
+    block = gt._tool_catalog_block(CATALOG_IDS)
+    assert "sqlite__read_query" in block
+    # legacy mock ids that are not catalog ids must not be offered as gold
+    assert "github-official__get_pull_request_files" not in block
