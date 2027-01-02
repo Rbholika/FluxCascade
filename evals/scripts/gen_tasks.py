@@ -18,9 +18,10 @@ budget and the budget is never exceeded. Each finished batch is appended to the
 candidates file immediately with a sidecar .progress.json, so a crash loses
 nothing and --resume continues where it stopped.
 
-Run:  python -m scripts.gen_tasks --dry-run          # plan, no call (default)
-      python -m scripts.gen_tasks --go               # calls the LLM (budget + dirty-tree guarded)
-      python -m scripts.gen_tasks --resume <file>    # continue an interrupted run
+Run:  python -m scripts.gen_tasks --dry-run             # plan, no call (default)
+      python -m scripts.gen_tasks --go                  # calls the LLM (budget + dirty-tree guarded)
+      python -m scripts.gen_tasks --resume <file>       # continue an interrupted run
+      python -m scripts.gen_tasks --go --replace <id,…> # regenerate replacements for task ids
 """
 from __future__ import annotations
 
@@ -150,24 +151,29 @@ def batches(slots: list[tuple[str, str]] | None = None) -> list[list[tuple[str, 
     return [slots[i:i + n] for i in range(0, len(slots), n)]
 
 
-def parse_slots(spec: str) -> list[tuple[str, str]]:
-    """'memory/hard,slack/medium' -> [(memory,hard),(slack,medium)]. Each server
-    must be a known primary server and each difficulty a known difficulty."""
-    out: list[tuple[str, str]] = []
-    for tok in spec.split(","):
-        tok = tok.strip()
-        if not tok:
-            continue
-        server, _, diff = tok.partition("/")
-        server, diff = server.strip(), diff.strip()
-        if server not in taskgen.PRIMARY_QUOTA:
-            raise ValueError(f"unknown server {server!r} (one of {sorted(taskgen.PRIMARY_QUOTA)})")
-        if diff not in taskgen.DIFFICULTY_QUOTA:
-            raise ValueError(f"unknown difficulty {diff!r} (one of {sorted(taskgen.DIFFICULTY_QUOTA)})")
-        out.append((server, diff))
-    if not out:
-        raise ValueError("no slots parsed")
-    return out
+def _slots_from_ids(orig_tasks: list[dict], replace_ids: list[str]) -> list[tuple[str, str]]:
+    """Derive the (server, difficulty) slots to regenerate from the REPLACED task
+    ids (each slot = the replaced task's own server+difficulty). Refuses an id that
+    is not in the original file."""
+    by_id = {t.get("id"): t for t in orig_tasks}
+    unknown = [i for i in replace_ids if i not in by_id]
+    if unknown:
+        raise BatchFailed(f"--replace: id(s) not in the original file: {unknown}")
+    return [(by_id[i]["server"], by_id[i]["difficulty"]) for i in replace_ids]
+
+
+def _parse_reasons(reason_args: list[str] | None, replace_ids: list[str]) -> dict[str, str]:
+    """`--reason` entries: 'id=why' sets one id's reason; a bare value sets the
+    default for the rest. Returns a reason for every replaced id."""
+    default = "replaced after review"
+    per: dict[str, str] = {}
+    for r in reason_args or []:
+        if "=" in r:
+            i, _, why = r.partition("=")
+            per[i.strip()] = why.strip()
+        else:
+            default = r.strip()
+    return {i: per.get(i, default) for i in replace_ids}
 
 
 def _load_candidate_tasks(path: Path) -> list[dict]:
@@ -390,35 +396,48 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--go", action="store_true", help="call the LLM (default is dry-run)")
     ap.add_argument("--dry-run", action="store_true", help="plan only (the default; accepted for clarity)")
     ap.add_argument("--resume", metavar="CANDIDATES", help="resume an interrupted run's candidates .jsonl")
-    ap.add_argument("--slots", help="regenerate ONLY these slots, e.g. memory/hard,slack/medium "
-                                    "(writes a SEPARATE candidates file)")
+    ap.add_argument("--replace", metavar="ID,ID,...",
+                    help="regenerate replacements for these task ids (slots derived from them); "
+                         "writes a SEPARATE candidates file")
     ap.add_argument("--from", dest="from_file",
                     help="original candidates file to regenerate from (auto-detected if omitted)")
-    ap.add_argument("--reason", default="regenerate slot(s) that failed validation",
-                    help="reason recorded in the regeneration file's meta")
+    ap.add_argument("--reason", action="append", metavar="ID=WHY",
+                    help="per-id reason (repeatable); a bare value sets the default")
     ap.add_argument("--allow-dirty", action="store_true", help="permit a dirty tree (stamps the sha)")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     args = ap.parse_args(argv)
 
-    try:
-        slots = parse_slots(args.slots) if args.slots else None
-    except ValueError as e:
-        print(f"ABORT: --slots {e}")
-        return 1
-
     budget = _budget()
-    bs = batches(slots)
+    replace_ids = [x.strip() for x in args.replace.split(",") if x.strip()] if args.replace else None
+
+    # For a replacement run, resolve the original, derive the slots from the
+    # REPLACED ids, and keep every other original task in the do-not-duplicate
+    # list (so a same-slot task we're keeping can't be recreated — E44).
+    regen: dict | None = None
+    if replace_ids:
+        try:
+            original = Path(args.from_file) if args.from_file else _detect_original()
+            orig_tasks = _load_candidate_tasks(original)
+            slots = _slots_from_ids(orig_tasks, replace_ids)
+        except BatchFailed as e:
+            print(f"ABORT: {e}")
+            return 1
+        kept = [t for t in orig_tasks if t.get("id") not in set(replace_ids)]
+        regen = {"original": original, "slots": slots, "kept": kept,
+                 "reasons": _parse_reasons(args.reason, replace_ids), "ids": replace_ids}
+
+    bs = batches(regen["slots"] if regen else None)
     planned, worst = len(bs), len(bs) * MAX_ATTEMPTS
 
     if not args.go and not args.resume:
-        if slots:
-            print(f"DRY RUN (regeneration): {len(slots)} slot(s) -> planned LLM requests = {planned}")
-            for s, d in slots:
-                print(f"  {s}/{d}")
+        if regen:
+            print(f"DRY RUN (replacement): {len(replace_ids)} task(s) -> planned LLM requests = {planned}")
+            for i, (s, d) in zip(replace_ids, regen["slots"], strict=True):
+                print(f"  replace {i}  ({s}/{d})  reason: {regen['reasons'][i]}")
             print(f"worst-case with retries (x{MAX_ATTEMPTS}) = {worst}   budget = {budget}")
-            print("Writes a SEPARATE <date>_<sha>_regen.jsonl (meta: regeneration_of, reason); the "
-                  "do-not-duplicate list is extended with every kept task from the original.")
-            print(f"Run:  make gen-tasks ARGS='--go --slots {args.slots}'"
+            print(f"original: {regen['original']}   kept in do-not-duplicate: {len(regen['kept'])} task(s)")
+            print("Writes a SEPARATE <date>_<sha>_regen.jsonl (meta: regeneration_of, replaced_ids, reasons).")
+            print(f"Run:  make gen-tasks ARGS='--go --replace {args.replace}'"
                   "   (add --from <original>.jsonl to pin the source)")
             return 0 if planned <= budget else 1
         print(plan_text())
@@ -429,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\nRun via make (from the repo root):")
         print("  make gen-tasks                                              # this dry-run")
         print("  make gen-tasks ARGS=--go                                    # generate (budget + dirty-tree guarded)")
-        print("  make gen-tasks ARGS='--go --slots memory/hard,slack/medium' # regenerate only these slots")
+        print("  make gen-tasks ARGS='--go --replace <id,id,...>'            # regenerate replacements for task ids")
         print("  make validate-tasks FILE=evals/tasks/candidates/<f>.jsonl   # validate + oracle + review sheet")
         print("  make freeze-tasks FILE=<candidates>.jsonl REVIEW=<reviewed>.review.csv")
         return 0 if planned <= budget else 1
@@ -444,26 +463,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     # Build the do-not-duplicate list, the fingerprint, and the meta. For a
-    # regeneration the list is extended with every KEPT task from the original
-    # (all but the slots being regenerated) so the generator avoids them too.
+    # replacement the list is dev tasks + EVERY original task except the replaced
+    # ids, so a kept same-slot task is never recreated (E44).
     dev_tasks = taskgen.load_dev_tasks()
-    fingerprint, meta_extra = _quota_fingerprint(slots), None
-    if slots:
-        try:
-            original = Path(args.from_file) if args.from_file else _detect_original()
-        except BatchFailed as e:
-            print(f"ABORT: {e}")
-            return 1
-        orig_tasks = _load_candidate_tasks(original)
-        slotset = set(slots)
-        kept = [t for t in orig_tasks if (t.get("server"), t.get("difficulty")) not in slotset]
-        dev_tasks = dev_tasks + kept
-        meta_extra = {"regeneration_of": str(original), "reason": args.reason,
+    if regen:
+        slots = regen["slots"]
+        fingerprint = _quota_fingerprint(slots)
+        dev_tasks = dev_tasks + regen["kept"]
+        meta_extra = {"regeneration_of": str(regen["original"]), "replaced_ids": replace_ids,
+                      "reasons": regen["reasons"],
                       "regenerated_slots": [f"{s}/{d}" for s, d in slots],
-                      "kept_from_original": len(kept)}
+                      "kept_from_original": len(regen["kept"])}
+    else:
+        fingerprint, meta_extra = _quota_fingerprint(), None
 
     sha = results.git_sha() + ("-dirty" if (_dirty_outside_candidates() and args.allow_dirty) else "")
-    suffix = "_regen" if slots else ""
+    suffix = "_regen" if regen else ""
     if args.resume:
         out, resume = Path(args.resume), True
     else:
@@ -483,8 +498,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"\nwrote {res['written']} tasks across {len(res['completed'])}/{res['batches']} batches "
           f"in {res['calls']} LLM calls -> {res['out']}")
-    if slots:
-        print(f"(regeneration of {meta_extra['regenerated_slots']}; "
+    if regen:
+        print(f"(replacement for {replace_ids}; "
               f"{meta_extra['kept_from_original']} kept tasks added to do-not-duplicate)")
     print(f"NEXT:  make validate-tasks FILE={res['out']}")
     return 0

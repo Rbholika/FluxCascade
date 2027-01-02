@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import httpx
 import pytest
@@ -198,15 +199,42 @@ def test_validate_meta_only_file_fails_no_sheet(tmp_path):
     assert not p.with_suffix(".review.md").exists()
 
 
-# --- regeneration of specific slots -------------------------------------------
+# --- regeneration by task id (--replace) --------------------------------------
 
-def test_parse_slots_and_single_batch():
-    assert gt.parse_slots("memory/hard,slack/medium") == [("memory", "hard"), ("slack", "medium")]
-    assert gt.batches([("memory", "hard"), ("slack", "medium")]) == [[("memory", "hard"), ("slack", "medium")]]
-    with pytest.raises(ValueError):
-        gt.parse_slots("nope/hard")
-    with pytest.raises(ValueError):
-        gt.parse_slots("memory/impossible")
+def _orig_file(tmp_path) -> Path:
+    # Two tasks in the SAME slot (github-official/medium) + one in another slot.
+    rows = [
+        {"kind": "meta", "note": "orig"},
+        {"id": "a", "server": "github-official", "difficulty": "medium"},
+        {"id": "b", "server": "github-official", "difficulty": "medium"},
+        {"id": "c", "server": "memory", "difficulty": "hard"},
+    ]
+    p = tmp_path / "orig.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return p
+
+
+def test_slots_from_ids_and_unknown_refused(tmp_path):
+    orig = gt._load_candidate_tasks(_orig_file(tmp_path))
+    assert gt._slots_from_ids(orig, ["a"]) == [("github-official", "medium")]
+    with pytest.raises(gt.BatchFailed, match="not in the original"):
+        gt._slots_from_ids(orig, ["zzz"])
+
+
+def test_replace_keeps_other_same_slot_task_in_do_not_dup(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("FLUX_BENCH_MAX_REAL_REQUESTS", raising=False)
+    orig = _orig_file(tmp_path)
+    rc = gt.main(["--replace", "a", "--from", str(orig), "--reason", "a=near-dup of b"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "planned LLM requests = 1" in out
+    assert "replace a  (github-official/medium)  reason: near-dup of b" in out
+    # b (same slot) and c are KEPT in the do-not-duplicate list, not regenerated
+    assert "kept in do-not-duplicate: 2 task(s)" in out
+
+
+def test_parse_reasons_per_id_and_default():
+    assert gt._parse_reasons(["a=dup", "fallback"], ["a", "b"]) == {"a": "dup", "b": "fallback"}
 
 
 def test_build_prompt_states_first_tool_server_rule():
@@ -217,7 +245,8 @@ def test_build_prompt_states_first_tool_server_rule():
 def test_regeneration_writes_separate_file_with_meta(tmp_path):
     out = tmp_path / "regen.jsonl"
     slots = [("memory", "hard"), ("slack", "medium")]
-    meta_extra = {"regeneration_of": "orig.jsonl", "reason": "failed validation",
+    meta_extra = {"regeneration_of": "orig.jsonl", "replaced_ids": ["x", "y"],
+                  "reasons": {"x": "failed", "y": "failed"},
                   "regenerated_slots": ["memory/hard", "slack/medium"], "kept_from_original": 22}
     with scripted_client([200]) as client:       # exactly one batch -> one request
         res = gt.generate(out, MODEL, DEV, 20, bs=gt.batches(slots),
@@ -226,12 +255,5 @@ def test_regeneration_writes_separate_file_with_meta(tmp_path):
     assert res["batches"] == 1 and res["calls"] == 1
     meta = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
     assert meta["regeneration_of"] == "orig.jsonl"
-    assert meta["regenerated_slots"] == ["memory/hard", "slack/medium"]
+    assert meta["replaced_ids"] == ["x", "y"]
     assert meta["kept_from_original"] == 22
-
-
-def test_regeneration_dry_run_shows_one_request(capsys, monkeypatch):
-    monkeypatch.delenv("FLUX_BENCH_MAX_REAL_REQUESTS", raising=False)
-    rc = gt.main(["--slots", "memory/hard,slack/medium"])
-    out = capsys.readouterr().out
-    assert rc == 0 and "planned LLM requests = 1" in out
