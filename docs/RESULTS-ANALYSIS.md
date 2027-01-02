@@ -352,9 +352,11 @@ right-skewed, not bimodal** (gap-probe best ratio 1.22 cold / 1.25 warm, < 3.0),
 D28.1's gap rule correctly falls back to percentile and D28's **p95** rule is what
 would apply here; and D28's "warm ⇒ no tail" is only **partly** supported — medians
 are indistinguishable (Mann–Whitney U p=0.41) but the warm **tail is lighter, not
-absent** (KS p=0.0017; cold p95/p99 2163/3352 ms vs warm 1458/1943 ms). This is why
-no real-provider hedging ships: on this provider the tail to chase is modest and
-single-moded. Stats: `python scripts/ttft_stats.py evals/results/published/2027-01-01_ttft-trace_6cc76fe.jsonl`.
+absent** (KS p=0.0017; cold p95/p99 2163/3352 ms vs warm 1458/1943 ms). Hedging stays
+**off** for real providers because of D28's quota rule and because no real-provider run
+has validated it (Run 4 is roadmap); this trace only shows **which** rule would apply
+(p95, not gap), not that hedging should or should not fire. Stats:
+`python scripts/ttft_stats.py evals/results/published/2027-01-01_ttft-trace_6cc76fe.jsonl`.
 
 **Caveat — mechanism, not assumption.** The chaos mock injects the tail *and* encodes
 D28's own premise that a warm prefix has no tail (tail fires only on cold/miss

@@ -138,6 +138,12 @@ def main():
         for q in PCTS:
             pt, clo, chi = bp[q]
             print(f"    p{q:<2} = {pt:7.1f} ms  [95% boot {clo:7.1f}, {chi:7.1f}]")
+        # At n~=100 the p99 sits on the top 1-2 order statistics, so its bootstrap
+        # CI upper bound is pinned at the observed max: the p99 is indicative only.
+        p99_hi = bp[99][2]
+        if len(x) < 300 and p99_hi >= float(x.max()) - 1e-6:
+            print(f"    note: p99 CI upper bound == observed max ({x.max():.1f} ms) "
+                  f"at n={len(x)} — p99 is indicative only, not a stable tail estimate.")
         print()
 
     print(f"min-TTFT oddity: warm min {warm.min():.1f} ms > cold min {cold.min():.1f} ms "
