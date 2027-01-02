@@ -10,6 +10,7 @@
 | Chaos | 429 storm, TTFT spike, mid-stream cut with fixed seeds; asserts failover happens only before first byte | flux-bench `all-mock` | `make bench SCENARIO=all-mock` |
 | Real smoke | one request per real provider, opt-in | `make smoke-real` | manual, budget-guarded |
 | Load (light) | a few hundred mock requests for P50/P95, concurrency 8 | flux-bench | manual |
+| D29 eval pipeline (Py) | task generation prompt + grounding gate (E45) + oracle replay + leak/dup flags; the D29 runner (ABBA order, budget stop, frozen-set refusal) and verdict (exact Wilcoxon/McNemar/Holm, >20%→INVALID) — all mock/synthetic, no real calls | `evals/tests/test_taskgen.py`, `test_taskaudit.py`, `test_gen_tasks.py`, `test_d29.py` | `make test` |
 
 Rules: no network in unit tests; time is injected; seeds fixed; a failing RBAC property test blocks everything else.
 

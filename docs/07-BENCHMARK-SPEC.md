@@ -159,3 +159,45 @@ stateDiagram-v2
   Scored --> [*]
 ```
 Incidents behind these branches: [E10] (cap-truncation), [E13] (injected-chaos must stay scored), [D2]/[E2] (ctx_risk), [C7] (pipeline_error).
+
+## 7.10 D29 — pre-registered selection benchmark (build only; run by Ritwik)
+
+The central claim ([D1], per_task > full_catalog) is re-tested at scale under the
+pre-registration in [D29](06-DECISIONS.md). The pipeline is **offline and deterministic
+up to the two LLM calls Ritwik makes** (generation, then the scored run); every stage is
+a `make` target.
+
+**Pipeline.**
+1. **Generate** — `make gen-tasks` (dry-run; `ARGS=--go` to call the generator
+   `gemini-3.8-flash`, a *different* model from the scored `gemini-3.5-flash-lite`, B3).
+   The prompt embeds the **verbatim fixture data** + the list of files that exist, and
+   forbids inventing data or naming a tool/server in the user text. `evals/scripts/gen_tasks.py`.
+2. **Validate + oracle + grounding** — `make validate-tasks FILE=…`. Schema + semantic
+   checks, **oracle replay** (run the gold tools through the mock; `final_state` must
+   pass), and the **hard grounding gate** ([E45]): FAIL if any oracle step returned a mock
+   error, or if any `answer_contains` / `message_posted.text_contains` / `sql_row_exists`
+   value is grounded in neither the prompt nor a **read**-tool result (write-tool echoes
+   excluded — that echo was the circularity). Writes a human-review sheet.
+3. **Audit (report-only)** — `make audit-tasks FILES="…"`. Blind-to-selection checks:
+   unseeded-memory reads, brave-search paraphrase coverage, overlapping catalog tools,
+   value/minimality risks. Findings only; the reviewer decides.
+4. **Freeze** — `make freeze-tasks FILE=… REVIEW=…`. Copies every `keep` task to
+   `evals/tasks/confirmatory/`, writes `drops.jsonl` with a reason per drop, and re-checks
+   the 24 / 8-12-4 / per-server quota. **Committed before any scored run.**
+5. **Scored run** — `make d29-run` (dry-run; `ARGS=--go`). `full_catalog` vs `per_task` on
+   `gemini-3.5-flash-lite`, temperature 0, 1 repeat, max_turns 5; both arms back-to-back
+   per task in **ABBA** order. Refuses unless the confirmatory set exists, holds 24 tasks,
+   and the tree is clean; runtime budget guard stops at `FLUX_BENCH_MAX_REAL_REQUESTS` and
+   marks the run INCOMPLETE (invalid, not published). `evals/fluxbench/d29.py`.
+6. **Verdict** — `make d29-verdict FILE=…`. Per-task selection F1 from the tools actually
+   CALLED (equivalence-aware) + M6 completion; paired, dropping a pair if either arm is
+   excluded; **INVALID** if >20% excluded in either arm. H1 exact one-sided **Wilcoxon**
+   (Pratt zeros), H2 exact one-sided **McNemar**, **Holm** over {H1, H2}; a secondary
+   labelled 30-task line (24 confirmatory + 6 dev). `evals/scripts/d29_verdict.py`, exact
+   stats in `evals/fluxbench/stats.py`.
+
+**Budget.** Worst-case plan = 30 tasks × 2 arms × max_turns 5 + 6 generation = 306
+requests — under the ~350 ceiling and Gemini RPD 500 (D29).
+
+**Status.** Runner + verdict are built, tested (`evals/tests/test_d29.py`) and committed
+**before any data**; the scored numbers are **pending D29**.
