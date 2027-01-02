@@ -272,6 +272,48 @@ def test_replace_across_two_files_counts_distinct_slots(tmp_path, capsys, monkey
     assert "kept in do-not-duplicate: 0 task(s)" in out  # all four replaced
 
 
+def _regen_file_with_replaced(tmp_path) -> Path:
+    # A regeneration that ALREADY replaced original id "a": meta records it, and r1
+    # fills a/b's slot. Re-replacing "a" now would double-regenerate the slot.
+    rows = [{"kind": "meta", "regeneration_of": ["orig.jsonl"],
+             "replaced_ids": ["a"], "reasons": {"a": "near-dup"}},
+            {"id": "r1", "server": "github-official", "difficulty": "medium"}]
+    p = tmp_path / "regen2.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return p
+
+
+def test_superseded_ids_reads_regen_meta(tmp_path):
+    regen = _regen_file_with_replaced(tmp_path)
+    assert gt._superseded_ids([regen]) == {"a": regen.name}
+    assert gt._superseded_ids([_orig_file(tmp_path)]) == {}   # an original records none
+
+
+def test_replace_refuses_id_already_superseded_by_regen(tmp_path, capsys):
+    orig = _orig_file(tmp_path)                 # a,b = gh/medium ; c = memory/hard
+    regen = _regen_file_with_replaced(tmp_path)  # already replaced "a" with r1
+    rc = gt.main(["--replace", "a", "--from", str(orig), "--from", str(regen)])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "ABORT" in out and "already superseded" in out
+    assert "regen2.jsonl" in out                # names the covering regen file
+    assert "replace THAT task" in out           # tells the user to replace the regen task
+
+
+def test_replace_allows_the_regen_task_itself(tmp_path, capsys, monkeypatch):
+    # Replacing r1 (the regeneration's OWN task) is fine — it is not superseded.
+    monkeypatch.delenv("FLUX_BENCH_MAX_REAL_REQUESTS", raising=False)
+    orig = _orig_file(tmp_path)
+    regen = _regen_file_with_replaced(tmp_path)
+    rc = gt.main(["--replace", "r1", "--from", str(orig), "--from", str(regen)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "ABORT" not in out
+    assert "planned LLM requests = 1" in out
+    # Exact-quota line present; "a" is excluded as superseded-by-regen.
+    assert "superseded-by-regen task(s) excluded" in out
+
+
 def test_regeneration_writes_separate_file_with_meta(tmp_path):
     out = tmp_path / "regen.jsonl"
     slots = [("memory", "hard"), ("slack", "medium")]

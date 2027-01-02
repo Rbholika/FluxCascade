@@ -244,6 +244,23 @@ def _load_candidate_tasks(path: Path) -> list[dict]:
     return tasks
 
 
+def _superseded_ids(paths: list[Path]) -> dict[str, str]:
+    """Map id -> filename for every id a --from file already REPLACED in an earlier
+    regeneration (its meta `replaced_ids`). Such a slot is already filled by that
+    regen's new task, so re-replacing the old id would double-regenerate one slot and
+    break the quota. --replace refuses these and points at the regen task instead."""
+    out: dict[str, str] = {}
+    for p in paths:
+        try:
+            meta = json.loads(p.read_text(encoding="utf-8").splitlines()[0])
+        except (OSError, ValueError, IndexError):
+            continue
+        if meta.get("kind") == "meta" or "regeneration_of" in meta:
+            for rid in meta.get("replaced_ids", []) or []:
+                out.setdefault(rid, p.name)
+    return out
+
+
 def _detect_original() -> Path:
     """The single non-regeneration candidates file, used when --replace is given
     without --from. With more than one source (e.g. original + a regen file), pass
@@ -479,12 +496,26 @@ def main(argv: list[str] | None = None) -> int:
             orig_tasks: list[dict] = []
             for p in originals:
                 orig_tasks += _load_candidate_tasks(p)
+            superseded = _superseded_ids(originals)
+            clash = [i for i in replace_ids if i in superseded]
+            if clash:
+                detail = "; ".join(f"{i} (already replaced by {superseded[i]})" for i in clash)
+                raise BatchFailed(
+                    f"--replace: id(s) already superseded by a later regeneration: {detail}. "
+                    f"That slot is filled by the regeneration's new task — replace THAT task's "
+                    f"id instead, not the original.")
             slots = _slots_from_ids(orig_tasks, replace_ids)
         except BatchFailed as e:
             print(f"ABORT: {e}")
             return 1
-        kept = [t for t in orig_tasks if t.get("id") not in set(replace_ids)]
-        regen = {"originals": originals, "slots": slots, "kept": kept,
+        replaced_set = set(replace_ids)
+        kept = [t for t in orig_tasks if t.get("id") not in replaced_set]
+        # Final frozen set = tasks that SURVIVE: not replaced now AND not already
+        # superseded by an earlier regeneration (those 3 are dropped; their slots are
+        # the regen tasks, which are themselves being replaced here). This is the set
+        # that must re-form the exact 24-task quota together with the new slots.
+        final_kept = [t for t in kept if t.get("id") not in superseded]
+        regen = {"originals": originals, "slots": slots, "kept": kept, "final_kept": final_kept,
                  "reasons": _parse_reasons(args.reason, replace_ids), "ids": replace_ids}
 
     bs = batches(regen["slots"] if regen else None)
@@ -502,6 +533,32 @@ def main(argv: list[str] | None = None) -> int:
             print(f"worst-case with retries (x{MAX_ATTEMPTS}) = {worst}   budget = {budget}")
             print("originals: " + ", ".join(str(p) for p in regen["originals"]))
             print(f"kept in do-not-duplicate: {len(regen['kept'])} task(s)")
+            # Exact-quota check: the surviving tasks + the regenerated slots must
+            # re-form the pinned 24-task quota, per server AND per difficulty.
+            fk = regen["final_kept"]
+            srv: dict[str, int] = {}
+            dif: dict[str, int] = {}
+            for t in fk:
+                srv[t["server"]] = srv.get(t["server"], 0) + 1
+                dif[t["difficulty"]] = dif.get(t["difficulty"], 0) + 1
+            for s, d in regen["slots"]:
+                srv[s] = srv.get(s, 0) + 1
+                dif[d] = dif.get(d, 0) + 1
+            srv_ok = all(srv.get(k, 0) == v for k, v in taskgen.PRIMARY_QUOTA.items()) \
+                and set(srv) <= set(taskgen.PRIMARY_QUOTA)
+            dif_ok = all(dif.get(k, 0) == v for k, v in taskgen.DIFFICULTY_QUOTA.items()) \
+                and set(dif) <= set(taskgen.DIFFICULTY_QUOTA)
+            total = len(fk) + len(regen["slots"])
+            superseded_n = len(regen["kept"]) - len(fk)
+            print(f"final frozen set = {len(fk)} kept + {len(regen['slots'])} regenerated = {total} "
+                  f"({superseded_n} superseded-by-regen task(s) excluded from the count)")
+            print("  per-server:     " + ", ".join(
+                f"{k}={srv.get(k, 0)}/{v}" for k, v in taskgen.PRIMARY_QUOTA.items()))
+            print("  per-difficulty: " + ", ".join(
+                f"{k}={dif.get(k, 0)}/{v}" for k, v in taskgen.DIFFICULTY_QUOTA.items()))
+            quota_ok = srv_ok and dif_ok and total == sum(taskgen.PRIMARY_QUOTA.values())
+            print("  quota check: " + ("OK - exact 24-task quota restored"
+                                       if quota_ok else "MISMATCH - does not re-form the quota"))
             print("Writes a SEPARATE <date>_<sha>_regen.jsonl (meta: regeneration_of, replaced_ids, reasons).")
             froms = "".join(f" --from {p}" for p in regen["originals"])
             print(f"Run:  make gen-tasks ARGS='--go --replace {args.replace}{froms}'")

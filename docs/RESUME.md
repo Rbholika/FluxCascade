@@ -29,10 +29,10 @@ providers before the first byte, with a pre-registered, reproducible benchmark.
 
 <!-- CHECK_NUMBERS:BEGIN -->
 - Built a Tool-RAG layer (fastembed ONNX `bge-small-en-v1.5`, no PyTorch; BM25 via ParadeDB `pg_search` + pgvector, fused with RRF) that retrieves the right tools per task; hybrid recall@5 **0.683** (MRR **0.538**), best of a four-way ablation [`d10d584`, docs/18].
-- Showed per-task tool selection beats full-catalog on a free-tier model (`gemini-3.5-flash-lite`): selection F1 **0.633** vs **0.211** at N=6 (directional — 95% Wilson intervals overlap, so no ratio claimed) with a **14.3×** per-turn token reduction [`786ac4b`, docs/18].
+- Measured per-task vs full-catalog selection F1 **0.633** vs **0.211** at N=6 on a free-tier model (`gemini-3.5-flash-lite`) — directional (95% Wilson intervals overlap; scaled test pending D29) — with a **14.3×** per-turn token reduction [`786ac4b`, docs/18].
 - Designed a deterministic evaluation (no LLM-as-judge): per-task F1 over tools actually called + world-state assertions; world-state scoring caught a model claiming a step it never performed.
 - Pre-registered a scaled benchmark (D29): a fresh synthetic task set written by a *different* model than the one scored, oracle-checked and reviewed blind to any selection output, frozen in a commit before scoring, with a hard grounding gate that rejects fabricated gold.
-- Ran disciplined statistics: 95% Wilson intervals on every rate, exact paired tests for the scaled claim, right-censoring of cancelled hedge probes, and a tail-exceedance metric that cut a synthetic 10% TTFT tail **4.00% → 0.00%** (Holm p=2.7e-12) [`8b142c5`, docs/18].
+- Ran disciplined statistics: 95% Wilson intervals on every rate, exact paired tests for the scaled claim, and right-censoring of cancelled hedge probes. A pre-registered tail-exceedance metric, P(TTFT>100ms), **measured** the gap-aware hedge **delay rule** cutting a synthetic 10% injected tail from **4.00%** to **0.00%** (Holm p=2.7e-12) — the metric measured the effect; the delay rule caused it [`8b142c5`, docs/18].
 - Measured a real provider's implicit prompt cache end-to-end over the streaming path (warm **94/95** cached vs cold **0/103**) [`6cc76fe`, docs/18].
 <!-- CHECK_NUMBERS:END -->
 - **[D29 template, pending D29]** "Confirmed (or refuted) the per-task selection advantage

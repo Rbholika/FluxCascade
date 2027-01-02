@@ -196,8 +196,14 @@ a `make` target.
    labelled 30-task line (24 confirmatory + 6 dev). `evals/scripts/d29_verdict.py`, exact
    stats in `evals/fluxbench/stats.py`.
 
-**Budget.** Worst-case plan = 30 tasks × 2 arms × max_turns 5 + 6 generation = 306
-requests — under the ~350 ceiling and Gemini RPD 500 (D29).
+**Budget.** Pre-registered plan = 30 tasks × 2 arms × max_turns 5 + 6 generation = 306
+requests, under the ~350 ceiling and Gemini RPD 500 (D29). **Deviation (logged):** the
+"+6 generation" term was exceeded — actual generation from the `*.progress.json` `calls`
+field is 9 (`b69e7cb`, 3 extra = 503-retry + E40 resume) + 1 (`f2d956e_regen`) = 10 to
+date, plus a planned 4 for the 16 E45/E43/E44 replacement tasks (≤14 total). The scored
+run is unchanged (≤300); the recomputed ceiling (~314, worst-case ~322) stays under RPD
+500 and affects only cost/quota, never a scored number (generation uses a *different*
+model). See [D29](06-DECISIONS.md) "Deviations (logged)" and COST-ANALYSIS.
 
 **Status.** Runner + verdict are built, tested (`evals/tests/test_d29.py`) and committed
 **before any data**; the scored numbers are **pending D29**.
