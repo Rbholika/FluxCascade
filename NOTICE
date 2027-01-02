@@ -1,0 +1,34 @@
+FluxCascade
+Copyright 2026 Ritwik
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+--------------------------------------------------------------------------------
+Third-party services
+--------------------------------------------------------------------------------
+
+FluxCascade runs its infrastructure dependencies as SEPARATE, unmodified Docker
+containers (see docker-compose). It does not link against, embed, or redistribute
+these services or their source; it talks to them over the network at runtime. Each
+is obtained and run by the user under that project's own licence. They are listed
+here for informational purposes only.
+
+- ParadeDB / pg_search (BM25 search extension for PostgreSQL)
+  Licence: AGPL-3.0. Relevant only to anyone who redistributes the ParadeDB image
+  or a modified build of it; running it as an unmodified container for FluxCascade's
+  retrieval experiments does not trigger AGPL's network-distribution obligations for
+  FluxCascade's own Apache-2.0 code, which is a separate work.
+
+- Redis 7.4 (cache / ephemeral state)
+  Licence: dual RSALv2 / SSPLv1 (source-available, not OSI-approved). Redis 8 and
+  later additionally offer an AGPLv3 option. Valkey — a BSD-3-Clause drop-in fork of
+  Redis — is an OSI-licensed alternative users may choose instead; FluxCascade's
+  default remains Redis 7.4 and nothing in the codebase requires swapping it.
+
+- PostgreSQL, pgvector, Jaeger, and other containers used in development carry their
+  own permissive licences (PostgreSQL License, PostgreSQL License, Apache-2.0
+  respectively) and are likewise run unmodified.
+
+Because these run as separate processes and are not distributed as part of
+FluxCascade, their licences do not extend to FluxCascade's own source. If you
+redistribute any of these images (modified or not), consult that project's licence.
