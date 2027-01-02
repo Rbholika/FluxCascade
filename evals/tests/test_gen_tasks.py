@@ -12,7 +12,13 @@ import json
 import httpx
 import pytest
 import scripts.gen_tasks as gt
+import scripts.validate_tasks as vt
 from fluxbench import taskgen
+
+
+class _FakeProc:
+    def __init__(self, stdout: str):
+        self.stdout = stdout
 
 DEV = taskgen.load_dev_tasks()
 MODEL = gt.DEFAULT_MODEL
@@ -106,3 +112,49 @@ def test_non_429_4xx_fails_fast(tmp_path):
         _gen(out, [400], budget=20)
     assert _progress(out)["calls"] == 1          # one attempt, no retry
     assert _progress(out)["completed_batches"] == []
+
+
+# --- E41 (1): dirty-tree check ignores ONLY the candidates dir -----------------
+
+def test_dirty_check_ignores_candidates_dir(monkeypatch):
+    porcelain = ("?? evals/tasks/candidates/2027-01-02_abc.jsonl\n"
+                 " M evals/tasks/candidates/2027-01-02_abc.progress.json\n")
+    monkeypatch.setattr(gt.subprocess, "run", lambda *a, **k: _FakeProc(porcelain))
+    assert gt._dirty_outside_candidates() is False      # a resume is not blocked by its own output
+
+
+def test_dirty_check_flags_changes_elsewhere(monkeypatch):
+    porcelain = " M evals/scripts/gen_tasks.py\n?? evals/tasks/candidates/x.jsonl\n"
+    monkeypatch.setattr(gt.subprocess, "run", lambda *a, **k: _FakeProc(porcelain))
+    assert gt._dirty_outside_candidates() is True       # code changes still abort
+
+
+def test_dirty_check_clean_tree(monkeypatch):
+    monkeypatch.setattr(gt.subprocess, "run", lambda *a, **k: _FakeProc(""))
+    assert gt._dirty_outside_candidates() is False
+
+
+# --- E41 (3): the provider's status + message is surfaced on a transient error -
+
+def test_transient_error_message_is_printed(tmp_path, capsys):
+    out = tmp_path / "cand.jsonl"
+    _gen(out, [503, 200, 200, 200, 200, 200, 200], budget=20)
+    err = capsys.readouterr().err
+    assert "HTTP 503: boom" in err                       # status + body message, no headers/key
+
+
+# --- E41 (2): validate_tasks on an empty / meta-only file fails loudly ---------
+
+def test_validate_empty_file_fails_no_sheet(tmp_path):
+    p = tmp_path / "empty.jsonl"
+    p.write_text("", encoding="utf-8")
+    assert vt.main([str(p)]) == 2
+    assert not p.with_suffix(".review.md").exists()
+    assert not p.with_suffix(".review.csv").exists()
+
+
+def test_validate_meta_only_file_fails_no_sheet(tmp_path):
+    p = tmp_path / "meta.jsonl"
+    p.write_text(json.dumps({"kind": "meta", "note": "x"}) + "\n", encoding="utf-8")
+    assert vt.main([str(p)]) == 2
+    assert not p.with_suffix(".review.md").exists()

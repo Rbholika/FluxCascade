@@ -28,6 +28,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 from datetime import UTC, datetime
@@ -45,6 +46,7 @@ from fluxbench.datasets.gen_queries import (
     RateLimited,
     call_gemini,
     load_api_key,
+    provider_error_summary,
 )
 from fluxbench.tools import REGISTRY
 
@@ -52,6 +54,28 @@ DEFAULT_MODEL = "gemini-3.8-flash"
 DEFAULT_BUDGET = 6          # planned requests with no retries (6 batches)
 MAX_ATTEMPTS = 3            # per batch: 1 try + up to 2 retries on a transient error
 BACKOFFS = (15.0, 45.0)     # seconds to wait after attempt 1, then attempt 2 (Retry-After wins)
+# A partial candidates file (and its .progress.json) is written INTO this path and
+# is untracked, so it would trip the dirty-tree guard and make --resume impossible.
+# We ignore only this path for the gen_tasks dirty check; the progress file's
+# git_sha still pins a resume to the same code. Nothing else is exempt.
+CANDIDATES_REL = "evals/tasks/candidates/"
+
+
+def _dirty_outside_candidates() -> bool:
+    """True if the tree has uncommitted changes in any tracked path OTHER than
+    evals/tasks/candidates/ (git status --porcelain already hides ignored paths)."""
+    r = subprocess.run(["git", "status", "--porcelain"], capture_output=True,
+                       text=True, timeout=10, check=False)
+    for line in r.stdout.splitlines():
+        if not line.strip():
+            continue
+        path = line[3:]                                   # strip the XY status + space
+        if " -> " in path:                                # rename: judge the destination
+            path = path.split(" -> ", 1)[1]
+        path = path.strip().strip('"')
+        if not path.startswith(CANDIDATES_REL):
+            return True
+    return False
 
 
 class BudgetExhausted(RuntimeError):
@@ -194,14 +218,17 @@ def _call_with_retries(client: httpx.Client, model: str, api_key: str, prompt: s
         except PolicyError as e:
             raise BatchFailed(f"auth/policy error (4xx, no retry): {e}") from e
         except RateLimited as e:
-            last, wait = "HTTP 429", e.retry_after
+            last, wait = e.message, e.retry_after
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
             if not (500 <= code < 600):
-                raise BatchFailed(f"HTTP {code} (non-429 4xx, no retry)") from e
-            last, wait = f"HTTP {code}", _retry_after(e.response)
+                raise BatchFailed(f"non-429 4xx, no retry: {provider_error_summary(e.response)}") from e
+            last, wait = provider_error_summary(e.response), _retry_after(e.response)
         except httpx.TransportError as e:
             last = f"transport error {type(e).__name__}"
+        # Surface the provider's own status + message (never headers or the key) so
+        # overload (retry) is distinguishable from a real request problem.
+        print(f"    transient [{attempt}/{MAX_ATTEMPTS}]: {last}", file=sys.stderr)
         if attempt >= MAX_ATTEMPTS:
             raise BatchFailed(f"failed after {MAX_ATTEMPTS} attempts (last: {last})")
         sleep(wait if wait is not None else BACKOFFS[min(attempt - 1, len(BACKOFFS) - 1)])
@@ -314,8 +341,10 @@ def main(argv: list[str] | None = None) -> int:
         print("  make freeze-tasks FILE=<candidates>.jsonl REVIEW=<reviewed>.review.csv")
         return 0 if planned <= budget else 1
 
-    if results.tree_dirty() and not args.allow_dirty:
-        print("ABORT: dirty tree. Commit first, or pass --allow-dirty.")
+    # The candidates dir is exempt: a partial run leaves an untracked file there,
+    # and a resume must not be blocked by its own output (git_sha still pins code).
+    if _dirty_outside_candidates() and not args.allow_dirty:
+        print("ABORT: dirty tree (outside evals/tasks/candidates/). Commit first, or pass --allow-dirty.")
         return 1
     if planned > budget:
         print(f"ABORT: planned {planned} batches > budget {budget}; set FLUX_BENCH_MAX_REAL_REQUESTS higher.")
@@ -324,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.resume:
         out, resume = Path(args.resume), True
     else:
-        sha = results.git_sha() + ("-dirty" if (results.tree_dirty() and args.allow_dirty) else "")
+        sha = results.git_sha() + ("-dirty" if (_dirty_outside_candidates() and args.allow_dirty) else "")
         out = taskgen.CANDIDATES_DIR / f"{datetime.now(UTC).strftime('%Y-%m-%d')}_{sha}.jsonl"
         resume = False
 

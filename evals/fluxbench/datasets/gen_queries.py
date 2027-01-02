@@ -142,6 +142,26 @@ def _extract_text(resp_json: dict) -> str:
     return resp_json["candidates"][0]["content"]["parts"][0]["text"]
 
 
+def provider_error_summary(resp: httpx.Response) -> str:
+    """A one-line "HTTP <status>: <message>" from the response BODY only — never
+    headers, and never the api key (the key is sent in a request header and is
+    never echoed in a response body). Lets a caller tell provider overload from a
+    genuine request problem. Falsy/unparseable body -> just the status."""
+    msg = ""
+    try:
+        data = resp.json()
+        err = data.get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict):
+            msg = str(err.get("message") or err.get("status") or "")
+        elif isinstance(err, str):
+            msg = err
+    except (ValueError, TypeError):
+        msg = ""
+    if not msg:
+        msg = " ".join((resp.text or "").split())[:200]
+    return f"HTTP {resp.status_code}: {msg}" if msg else f"HTTP {resp.status_code}"
+
+
 def call_gemini(client: httpx.Client, model: str, api_key: str, prompt: str) -> dict:
     url = GEMINI_URL.format(model=model)
     body = {
@@ -152,7 +172,7 @@ def call_gemini(client: httpx.Client, model: str, api_key: str, prompt: str) -> 
     r = client.post(url, headers={"x-goog-api-key": api_key}, json=body, timeout=60.0)
     if r.status_code == 429:
         retry = r.headers.get("retry-after")
-        raise RateLimited(float(retry) if retry else None)
+        raise RateLimited(float(retry) if retry else None, provider_error_summary(r))
     if r.status_code in (401, 403):
         raise PolicyError(f"auth/policy error {r.status_code}")  # never retried
     r.raise_for_status()
@@ -160,8 +180,10 @@ def call_gemini(client: httpx.Client, model: str, api_key: str, prompt: str) -> 
 
 
 class RateLimited(Exception):
-    def __init__(self, retry_after: float | None):
+    def __init__(self, retry_after: float | None, message: str = ""):
+        super().__init__(message or "rate limited")
         self.retry_after = retry_after
+        self.message = message or f"HTTP 429 (retry-after {retry_after})"
 
 
 class PolicyError(Exception):

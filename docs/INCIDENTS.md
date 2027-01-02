@@ -18,7 +18,7 @@ Severities: **security** (an exposure or an authorization default), **data-integ
 number or dataset could have been wrong), **correctness** (the gateway would behave
 wrongly), **dev-experience** (cost time, no shipped-artifact risk).
 
-**This log holds 79 incidents** (A–G below), all **fixed** (E28 resolved in Phase 3 — the per_task overhead split is now measured, not inferred; its re-measurement surfaced E31; the D28 hedge work surfaced E32, a post-hoc verdict relabel caught in review, then E33 — a budget that wedged shut — E34 — an estimator that censored its own tail — E35 — a hash used as an RNG whose clustered draws were caught before use — E36 — the E33 wedge reintroduced by the E32 concurrency change, caught only by CI `-race` — E37 — a warmth cache shared across sweep cells that starved the estimator and masked the gap rule, caught by instrumenting instead of theorising — and E38/E39, two Part-C dev-experience papercuts, an empty env var that crashed the budget guard and a dry-run that printed the wrong max_tokens — and E40, the first D29 `gen_tasks --go` run crashing on a 503 with no retry and no partial persistence, now retry-bounded-against-budget and resumable). A
+**This log holds 80 incidents** (A–G below), all **fixed** (E28 resolved in Phase 3 — the per_task overhead split is now measured, not inferred; its re-measurement surfaced E31; the D28 hedge work surfaced E32, a post-hoc verdict relabel caught in review, then E33 — a budget that wedged shut — E34 — an estimator that censored its own tail — E35 — a hash used as an RNG whose clustered draws were caught before use — E36 — the E33 wedge reintroduced by the E32 concurrency change, caught only by CI `-race` — E37 — a warmth cache shared across sweep cells that starved the estimator and masked the gap rule, caught by instrumenting instead of theorising — and E38/E39, two Part-C dev-experience papercuts, an empty env var that crashed the budget guard and a dry-run that printed the wrong max_tokens — and E40, the first D29 `gen_tasks --go` run crashing on a 503 with no retry and no partial persistence, now retry-bounded-against-budget and resumable — and E41, two papercuts the first clean-stop retry run exposed: the dirty-tree guard blocking `--resume` on the run's own untracked output, and a validator that called an empty run "0/0 pass"). A
 separate **Findings** section records a discovery that was not a bug, and a **Guardrails**
 section records the checks that caught problems by design. Counts match the summary table.
 
@@ -769,6 +769,16 @@ section records the checks that caught problems by design. Counts match the summ
 - **Lesson:** "Any real-provider batch job must be **retry-bounded against its budget** and **resumable** — persist each unit of work as it finishes, never only at the end."
 - **Status:** **fixed** (Phase 4) · **Severity:** dev-experience · **Category:** dev-experience (tooling robustness; no measurement affected — no tasks had been generated yet).
 
+### E41 — two gen_tasks papercuts the first real retry run exposed
+- **Phase/step:** Phase 4 (D29, first `gen_tasks --go` retry run — the E40 fix worked: 3×503, clean stop, nothing lost).
+- **Symptom:** two things made the clean stop awkward to act on. **(a) `--resume` was impossible:** the partial candidates file the run had written is untracked, so it made the tree dirty and `gen_tasks`'s dirty-tree guard aborted the resume — the guard was blocking the run on its own output. **(b) A blind stop:** on a 5xx/429 the retry log said only `HTTP 503`, so there was no way to tell provider overload (retry and move on) from a genuine request problem. Separately, **(c) `validate_tasks` on a 0-task file printed `0/0 pass` and exited 0** — a false green that could wave an empty run through to freeze.
+- **Detected:** the first retry run (manual inspection while deciding whether to `--resume`).
+- **Root cause:** (a) the dirty check (`results.tree_dirty()`) is all-or-nothing and didn't know the candidates dir is *expected* to be dirty mid-run; (b) the retry handler discarded the response body; (c) no empty-input guard — the pass/total loop is vacuously "all pass" at total 0.
+- **Fix:** (a) `gen_tasks` uses `_dirty_outside_candidates()`, which ignores uncommitted changes **only** under `evals/tasks/candidates/` (everything else still aborts) — and the progress file's `git_sha` still pins a resume to the same code, so exempting the path can't let code drift in. (b) `provider_error_summary(resp)` builds a one-line `HTTP <status>: <message>` from the response **body only** (never headers, never the key — the key rides a request header and is never echoed back), printed per transient attempt and carried into the final error; `RateLimited` now carries that message too. (c) `validate_tasks` fails with a clear error and a non-zero exit on an empty or meta-only file and writes **no** review sheet.
+- **Test/guardrail:** in `evals/tests/test_gen_tasks.py` — a candidates-only dirty tree is clean to the guard while a change elsewhere still flags; a 503's `HTTP 503: <message>` reaches stderr; `validate_tasks` on an empty and on a meta-only file exits 2 with no sheet.
+- **Lesson:** "A guard must exempt the job's own in-progress output, or it fights its own resume; and a validator over an empty input must fail loudly, never report a vacuous pass."
+- **Status:** **fixed** (Phase 4) · **Severity:** dev-experience · **Category:** dev-experience (tooling papercuts; no data affected — still pre-generation).
+
 ## F · Provider protocol
 
 ### F1 — Gemini follow-up turns failed (the thought-signature saga)
@@ -942,6 +952,7 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | E38 | empty env var crashed the budget guard (`int("")`) | dev-experience | dev-experience | fixed | Phase 3 (`int_env`) |
 | E39 | ttft-trace dry-run showed max_tokens 1024 not the 16 it sends | dev-experience | dev-experience | fixed | Phase 3 (plan carries max_tokens) |
 | E40 | gen_tasks crashed on a 503 — no retry, no partial persistence | dev-experience | dev-experience | fixed | Phase 4 (retry-bounded + resumable) |
+| E41 | dirty guard blocked --resume on its own output; validator OK'd 0/0; blind 5xx log | dev-experience | dev-experience | fixed | Phase 4 (candidates-exempt guard, empty-file error, provider-message log) |
 | F1 | Gemini follow-up died (thought_signature) | protocol | correctness | fixed | `2c53068`→`d5cf2cf`→`176e97d`/`786ac4b` |
 | F2 | Groq llama-3.3-70b unavailable → gpt-oss-20b | protocol | correctness | fixed | `5106256` |
 | F3 | full_catalog infeasible on Groq TPM → M2 on Gemini | protocol | data-integrity | fixed | `5106256`/`126f4c4` |

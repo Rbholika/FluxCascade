@@ -43,7 +43,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("path")
     args = ap.parse_args(argv)
     path = Path(args.path)
+    if not path.exists():
+        print(f"ERROR: no such file: {path}")
+        return 2
     tasks = load_tasks(path)
+    if not tasks:
+        # An empty or meta-only file means generation wrote nothing (e.g. a run
+        # that stopped before any batch finished). "0/0 pass" would be a false OK,
+        # so fail loudly and write no review sheet.
+        print(f"ERROR: {path} has 0 tasks (empty or meta-only). "
+              f"Nothing to validate — generate or --resume first; no review sheet written.")
+        return 2
     catalog_ids = _catalog_ids()
     dev = taskgen.load_dev_tasks()
 
