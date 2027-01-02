@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -117,6 +118,55 @@ def _script_tools(task: dict) -> list[str]:
     return [s["tool"] for s in task.get("mock_script", {}).get("steps", []) if s.get("tool")]
 
 
+# ---- warn-only flags (reviewer decides; NOT enforced by validate/freeze) ----
+# D29 "Amendment (pre-freeze): within-set near-dup check" — logged after
+# generation, before any review decision or scored run, blind to selection output.
+
+def within_set_flags(tasks: list[dict]) -> list[dict]:
+    """Every candidate pair that looks like a within-set duplicate: word-set
+    Jaccard on `user` >= NEAR_DUP_JACCARD (the same tokenizer as the dev-task
+    check), OR an identical expected tool SEQUENCE on the same primary server.
+    Warn-only: a human decides whether to drop one of the pair."""
+    flags: list[dict] = []
+    for i in range(len(tasks)):
+        for j in range(i + 1, len(tasks)):
+            a, b = tasks[i], tasks[j]
+            jac = _jaccard(_words(a.get("user", "")), _words(b.get("user", "")))
+            identical_seq = (a.get("expected_tool_calls") == b.get("expected_tool_calls")
+                             and a.get("server") == b.get("server"))
+            if jac < NEAR_DUP_JACCARD and not identical_seq:
+                continue
+            reasons = []
+            if jac >= NEAR_DUP_JACCARD:
+                reasons.append(f"user Jaccard {jac:.2f} >= {NEAR_DUP_JACCARD}")
+            if identical_seq:
+                reasons.append("identical tool sequence + same server")
+            flags.append({"a": a.get("id", ""), "b": b.get("id", ""),
+                          "jaccard": round(jac, 2), "identical": identical_seq,
+                          "reasons": "; ".join(reasons)})
+    return flags
+
+
+def leak_flags(task: dict) -> list[str]:
+    """Tokens in `user` that name a mock tool and so make selection trivial: a
+    full qualified id (slack__slack_post_message), a server prefix (sqlite__), or
+    a multi-word function name (read_query). Single-word function names (query,
+    fetch, time) are skipped — they collide with ordinary English. Warn-only."""
+    text = (task.get("user", "") or "").lower()
+    hits: list[str] = []
+    for qid in REGISTRY:
+        if qid.lower() in text:
+            hits.append(qid)
+    for server in {q.split("__")[0] for q in REGISTRY}:
+        if f"{server}__" in text and not any(h.startswith(f"{server}__") for h in hits):
+            hits.append(f"{server}__")
+    for qid in REGISTRY:
+        func = qid.split("__", 1)[1]
+        if "_" in func and re.search(rf"(?<![a-z0-9]){re.escape(func.lower())}(?![a-z0-9])", text):
+            hits.append(func)
+    return sorted(set(hits))
+
+
 def load_dev_tasks() -> list[dict]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(DEV_TASK_DIR.glob("*.json"))]
 
@@ -210,10 +260,23 @@ def oracle_replay(task: dict) -> tuple[bool, str]:
 def review_rows(tasks: list[dict], *, catalog_ids: set[str], dev_tasks: list[dict]) -> list[dict]:
     """One row per task for the human review sheet: prompt, expected tools,
     assertions, validation + oracle result, and an empty decision column."""
+    # Warn-only flags computed once across the whole set (near-dup pairs + leaks).
+    pairs = within_set_flags(tasks)
+    partners: dict[str, list[str]] = {}
+    for f in pairs:
+        partners.setdefault(f["a"], []).append(f"{f['b']} ({f['reasons']})")
+        partners.setdefault(f["b"], []).append(f"{f['a']} ({f['reasons']})")
+
     rows = []
     for t in tasks:
         errs = validate_task(t, catalog_ids=catalog_ids, dev_tasks=dev_tasks)
         oracle_ok, oracle_why = (False, "skipped (invalid schema)") if errs else oracle_replay(t)
+        warns = []
+        if t.get("id", "") in partners:
+            warns.append("near-dup of " + ", ".join(partners[t["id"]]))
+        leaks = leak_flags(t)
+        if leaks:
+            warns.append("names tool id(s): " + ", ".join(leaks))
         rows.append({
             "id": t.get("id", ""),
             "server": t.get("server", ""),
@@ -223,6 +286,7 @@ def review_rows(tasks: list[dict], *, catalog_ids: set[str], dev_tasks: list[dic
             "assertions": " ; ".join(a.get("kind", "?") for a in t.get("final_state", [])),
             "validation": "PASS" if not errs else "FAIL: " + " | ".join(errs),
             "oracle": "PASS" if oracle_ok else f"FAIL: {oracle_why}",
+            "warnings": " | ".join(warns),   # warn-only: does NOT fail validation/freeze
             "decision": "",   # keep / fix / drop + reason — filled by the reviewer
         })
     return rows
@@ -242,6 +306,7 @@ def review_markdown(rows: list[dict]) -> str:
             f"- assertions: {r['assertions']}",
             f"- validation: {r['validation']}",
             f"- oracle: {r['oracle']}",
+            f"- warnings (warn-only): {r['warnings'] or 'none'}",
             "- decision: ",
             "",
         ]
@@ -250,11 +315,30 @@ def review_markdown(rows: list[dict]) -> str:
 
 # ---- freeze ----------------------------------------------------------------
 
+def check_final_quota(kept: list[dict]) -> list[str]:
+    """Return quota mismatches for the kept set against the pinned D29 plan
+    (24 tasks; 8/12/4 by difficulty; PRIMARY_QUOTA by server). Empty => exact."""
+    errs: list[str] = []
+    total, want_total = len(kept), sum(DIFFICULTY_QUOTA.values())
+    if total != want_total:
+        errs.append(f"total kept {total} != {want_total}")
+    diff = dict(Counter(t.get("difficulty") for t in kept))
+    if diff != DIFFICULTY_QUOTA:
+        errs.append(f"difficulty mix {diff} != {DIFFICULTY_QUOTA}")
+    srv = dict(Counter(t.get("server") for t in kept))
+    if srv != PRIMARY_QUOTA:
+        errs.append(f"per-server mix {srv} != {PRIMARY_QUOTA}")
+    return errs
+
+
 def freeze(tasks: list[dict], decisions: dict[str, str], *, catalog_ids: set[str],
-           dev_tasks: list[dict], out_dir: Path = CONFIRMATORY_DIR) -> dict:
+           dev_tasks: list[dict], out_dir: Path = CONFIRMATORY_DIR,
+           enforce_quota: bool = False) -> dict:
     """Copy `keep` tasks to the confirmatory dir; write drops.jsonl with a reason
-    per dropped task. REFUSES (raises) if any task lacks a decision or a kept task
-    fails its oracle or validation. Returns a summary."""
+    per dropped task. REFUSES (raises) if any task lacks a decision, a kept task
+    fails its oracle or validation, or (enforce_quota) the kept set doesn't hit the
+    pinned 24 / 8-12-4 / per-server quota. Returns a summary. `tasks`/`decisions`
+    may be merged from several candidate+review files (e.g. original + regen)."""
     by_id = {t["id"]: t for t in tasks}
     missing = [t["id"] for t in tasks if t["id"] not in decisions or not decisions[t["id"]].strip()]
     if missing:
@@ -272,6 +356,12 @@ def freeze(tasks: list[dict], decisions: dict[str, str], *, catalog_ids: set[str
             kept.append(t)
         else:  # fix / drop both leave the set; record the reason
             drops.append({"id": t["id"], "decision": d})
+
+    if enforce_quota:
+        qerrs = check_final_quota(kept)
+        if qerrs:
+            raise ValueError("freeze refused: final quota check failed across all files: "
+                             + "; ".join(qerrs))
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for t in kept:

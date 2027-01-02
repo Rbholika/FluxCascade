@@ -196,3 +196,42 @@ def test_validate_meta_only_file_fails_no_sheet(tmp_path):
     p.write_text(json.dumps({"kind": "meta", "note": "x"}) + "\n", encoding="utf-8")
     assert vt.main([str(p)]) == 2
     assert not p.with_suffix(".review.md").exists()
+
+
+# --- regeneration of specific slots -------------------------------------------
+
+def test_parse_slots_and_single_batch():
+    assert gt.parse_slots("memory/hard,slack/medium") == [("memory", "hard"), ("slack", "medium")]
+    assert gt.batches([("memory", "hard"), ("slack", "medium")]) == [[("memory", "hard"), ("slack", "medium")]]
+    with pytest.raises(ValueError):
+        gt.parse_slots("nope/hard")
+    with pytest.raises(ValueError):
+        gt.parse_slots("memory/impossible")
+
+
+def test_build_prompt_states_first_tool_server_rule():
+    p = gt.build_prompt([("memory", "hard")], DEV, gt._catalog_ids())
+    assert "expected_tool_calls[0]" in p and "primary server" in p
+
+
+def test_regeneration_writes_separate_file_with_meta(tmp_path):
+    out = tmp_path / "regen.jsonl"
+    slots = [("memory", "hard"), ("slack", "medium")]
+    meta_extra = {"regeneration_of": "orig.jsonl", "reason": "failed validation",
+                  "regenerated_slots": ["memory/hard", "slack/medium"], "kept_from_original": 22}
+    with scripted_client([200]) as client:       # exactly one batch -> one request
+        res = gt.generate(out, MODEL, DEV, 20, bs=gt.batches(slots),
+                          fingerprint=gt._quota_fingerprint(slots), meta_extra=meta_extra,
+                          client=client, sleep=lambda *_a, **_k: None, api_key="test")
+    assert res["batches"] == 1 and res["calls"] == 1
+    meta = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
+    assert meta["regeneration_of"] == "orig.jsonl"
+    assert meta["regenerated_slots"] == ["memory/hard", "slack/medium"]
+    assert meta["kept_from_original"] == 22
+
+
+def test_regeneration_dry_run_shows_one_request(capsys, monkeypatch):
+    monkeypatch.delenv("FLUX_BENCH_MAX_REAL_REQUESTS", raising=False)
+    rc = gt.main(["--slots", "memory/hard,slack/medium"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "planned LLM requests = 1" in out

@@ -161,6 +161,55 @@ def test_freeze_writes_kept_and_drops(tmp_path):
     assert "to_drop" in drops and "redundant" in drops
 
 
+# ---- warn-only flags (within-set near-dup + leak) --------------------------
+
+def test_within_set_flags_identical_tool_sequence_same_server():
+    a = _sqlite_task(id="a")
+    b = _sqlite_task(id="b", user="completely unrelated wording about xyzzy")
+    flags = taskgen.within_set_flags([a, b])
+    assert any(f["identical"] for f in flags)           # same server + same tool sequence
+
+
+def test_within_set_flags_high_user_jaccard_different_tools():
+    a = _sqlite_task(id="a")
+    b = _memory_task(id="b", user=a["user"])            # same user text, different server/tools
+    flags = taskgen.within_set_flags([a, b])
+    assert flags and all("Jaccard" in f["reasons"] for f in flags)
+    assert not any(f["identical"] for f in flags)
+
+
+def test_leak_flags_detects_named_tools_but_not_clean_text():
+    assert taskgen.leak_flags(_sqlite_task(user="Close the slow dashboard ticket please.")) == []
+    leaky = _sqlite_task(user="Run sqlite__read_query and then write_query to update the row.")
+    hits = taskgen.leak_flags(leaky)
+    assert "sqlite__read_query" in hits                 # qualified id
+    assert "write_query" in hits                        # multi-word function name
+
+
+def test_review_rows_surface_warnings():
+    rows = taskgen.review_rows([_sqlite_task(id="a"), _sqlite_task(id="b")],
+                               catalog_ids=CATALOG_IDS, dev_tasks=DEV)
+    assert any("near-dup" in r["warnings"] for r in rows)
+
+
+# ---- final quota (across merged files) -------------------------------------
+
+def test_check_final_quota_exact_pass_and_mismatches():
+    kept = [{"server": s, "difficulty": d} for s, d in taskgen.QUOTA_SLOTS]
+    assert taskgen.check_final_quota(kept) == []        # the pinned plan is exact
+    assert taskgen.check_final_quota(kept[:-1]) != []    # 23 != 24
+    swapped = [dict(k) for k in kept]
+    swapped[-1]["server"] = "grafana"                    # brave-search -> grafana: per-server off
+    assert any("per-server" in e for e in taskgen.check_final_quota(swapped))
+
+
+def test_freeze_enforce_quota_refuses_wrong_total(tmp_path):
+    tasks = [_sqlite_task(), _memory_task()]
+    with pytest.raises(ValueError, match="final quota check failed"):
+        taskgen.freeze(tasks, {"close_stale_ticket": "keep", "record_incident_note": "keep"},
+                       catalog_ids=CATALOG_IDS, dev_tasks=DEV, out_dir=tmp_path, enforce_quota=True)
+
+
 # ---- gen_tasks plan (pure parts; no LLM) -----------------------------------
 
 def test_gen_tasks_plan_is_six_batches_and_only_offers_gold_eligible():

@@ -68,6 +68,14 @@ def main(argv: list[str] | None = None) -> int:
             if r["oracle"] != "PASS":
                 print(f"        oracle {r['oracle']}")
 
+    # Warn-only flags (near-dup within the set, leaked tool names). These do NOT
+    # fail validation — the reviewer decides whether to drop/edit (D29 amendment).
+    warned = [r for r in rows if r["warnings"]]
+    if warned:
+        print(f"\nWARN-ONLY flags ({len(warned)}) — reviewer decides; these do NOT fail validation:")
+        for r in warned:
+            print(f"  {r['id']}: {r['warnings']}")
+
     md = path.with_suffix(".review.md")
     md.write_text(taskgen.review_markdown(rows), encoding="utf-8")
     csv_path = path.with_suffix(".review.csv")

@@ -121,7 +121,11 @@ TASK_SCHEMA_DOC = """Each task is a JSON object with EXACTLY these keys:
   mock_script {steps:[{tool,arguments(JSON string)}..., {text: final answer}]}.
 The mock_script's tools MUST equal expected_tool_calls, and replaying it MUST satisfy final_state
 (e.g. the final text must contain each answer_contains text). Use a DIFFERENT server for the
-second tool where natural."""
+second tool where natural.
+IMPORTANT: expected_tool_calls[0] (the FIRST tool) MUST be a tool on the slot's `server` (the
+primary server), and mock_script's first step calls that same tool; secondary tools may be on
+other servers. (The validator enforces this: a task whose first tool is on a different server
+than `server` is rejected.)"""
 
 
 def _catalog_ids() -> set[str]:
@@ -140,10 +144,58 @@ def _tool_catalog_block(catalog_ids: set[str]) -> str:
     return "\n".join(lines)
 
 
-def batches() -> list[list[tuple[str, str]]]:
-    slots = taskgen.QUOTA_SLOTS
+def batches(slots: list[tuple[str, str]] | None = None) -> list[list[tuple[str, str]]]:
+    slots = taskgen.QUOTA_SLOTS if slots is None else slots
     n = taskgen.TASKS_PER_BATCH
     return [slots[i:i + n] for i in range(0, len(slots), n)]
+
+
+def parse_slots(spec: str) -> list[tuple[str, str]]:
+    """'memory/hard,slack/medium' -> [(memory,hard),(slack,medium)]. Each server
+    must be a known primary server and each difficulty a known difficulty."""
+    out: list[tuple[str, str]] = []
+    for tok in spec.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        server, _, diff = tok.partition("/")
+        server, diff = server.strip(), diff.strip()
+        if server not in taskgen.PRIMARY_QUOTA:
+            raise ValueError(f"unknown server {server!r} (one of {sorted(taskgen.PRIMARY_QUOTA)})")
+        if diff not in taskgen.DIFFICULTY_QUOTA:
+            raise ValueError(f"unknown difficulty {diff!r} (one of {sorted(taskgen.DIFFICULTY_QUOTA)})")
+        out.append((server, diff))
+    if not out:
+        raise ValueError("no slots parsed")
+    return out
+
+
+def _load_candidate_tasks(path: Path) -> list[dict]:
+    tasks = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        obj = json.loads(line)
+        if obj.get("kind") != "meta":
+            tasks.append(obj)
+    return tasks
+
+
+def _detect_original() -> Path:
+    """The single non-regeneration candidates file, for --slots without --from."""
+    originals = []
+    for p in sorted(taskgen.CANDIDATES_DIR.glob("*.jsonl")):
+        try:
+            meta = json.loads(p.read_text(encoding="utf-8").splitlines()[0])
+        except (OSError, ValueError, IndexError):
+            meta = {}
+        if "regeneration_of" not in meta:
+            originals.append(p)
+    if len(originals) != 1:
+        raise BatchFailed(f"--slots needs --from: found {len(originals)} original candidate file(s); "
+                          f"pass --from <original>.jsonl")
+    return originals[0]
 
 
 def build_prompt(batch_slots: list[tuple[str, str]], dev_tasks: list[dict],
@@ -183,9 +235,12 @@ def _budget() -> int:
     return int(env) if env and env.strip() else DEFAULT_BUDGET
 
 
-def _quota_fingerprint() -> str:
-    raw = json.dumps({"slots": taskgen.QUOTA_SLOTS, "per_server": taskgen.PRIMARY_QUOTA,
-                      "per_difficulty": taskgen.DIFFICULTY_QUOTA}, sort_keys=True)
+def _quota_fingerprint(slots: list[tuple[str, str]] | None = None) -> str:
+    if slots is None:  # full-run fingerprint — unchanged, so an old progress file still matches
+        raw = json.dumps({"slots": taskgen.QUOTA_SLOTS, "per_server": taskgen.PRIMARY_QUOTA,
+                          "per_difficulty": taskgen.DIFFICULTY_QUOTA}, sort_keys=True)
+    else:  # regeneration: pin to exactly the slots being regenerated
+        raw = json.dumps({"regen_slots": [list(s) for s in slots]}, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
 
@@ -245,16 +300,19 @@ def _call_with_retries(client: httpx.Client, model: str, api_key: str, prompt: s
 
 
 def generate(out: Path, model: str, dev_tasks: list[dict], budget: int, *,
-             client: httpx.Client | None = None, sleep=time.sleep,
-             api_key: str | None = None, resume: bool = False) -> dict:
+             bs: list[list[tuple[str, str]]] | None = None, fingerprint: str | None = None,
+             meta_extra: dict | None = None, client: httpx.Client | None = None,
+             sleep=time.sleep, api_key: str | None = None, resume: bool = False) -> dict:
     """Generate tasks batch-by-batch, persisting each finished batch to `out`
     immediately and recording progress in a sidecar, so a crash loses nothing and
     --resume can continue. Transient errors are retried (bounded); the runtime
-    budget counts every attempt and is never exceeded."""
+    budget counts every attempt and is never exceeded. `bs`/`fingerprint`/
+    `meta_extra` override the default full-run plan (used by regeneration)."""
     catalog_ids = _catalog_ids()
-    bs = batches()
+    bs = batches() if bs is None else bs
     prog_path = _progress_path(out)
-    sha, fp = results.git_sha(), _quota_fingerprint()
+    sha = results.git_sha()
+    fp = _quota_fingerprint() if fingerprint is None else fingerprint
     completed: set[int] = set()
     attempts: dict[str, int] = {}
     calls0 = 0
@@ -274,7 +332,8 @@ def generate(out: Path, model: str, dev_tasks: list[dict], budget: int, *,
         meta = {"kind": "meta", "generator_model": model,
                 "generated_at": datetime.now(UTC).strftime("%Y-%m-%d"),
                 "git_sha": sha, "quota_fingerprint": fp, "synthetic": True,
-                "note": "D29 candidate tasks. Not validated/frozen. Bias guard: generator != scored model."}
+                "note": "D29 candidate tasks. Not validated/frozen. Bias guard: generator != scored model.",
+                **(meta_extra or {})}
         out.write_text(json.dumps(meta) + "\n", encoding="utf-8")
         _write_progress(prog_path, sha=sha, model=model, fp=fp,
                         completed=completed, attempts=attempts, calls=calls0)
@@ -331,13 +390,37 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--go", action="store_true", help="call the LLM (default is dry-run)")
     ap.add_argument("--dry-run", action="store_true", help="plan only (the default; accepted for clarity)")
     ap.add_argument("--resume", metavar="CANDIDATES", help="resume an interrupted run's candidates .jsonl")
+    ap.add_argument("--slots", help="regenerate ONLY these slots, e.g. memory/hard,slack/medium "
+                                    "(writes a SEPARATE candidates file)")
+    ap.add_argument("--from", dest="from_file",
+                    help="original candidates file to regenerate from (auto-detected if omitted)")
+    ap.add_argument("--reason", default="regenerate slot(s) that failed validation",
+                    help="reason recorded in the regeneration file's meta")
     ap.add_argument("--allow-dirty", action="store_true", help="permit a dirty tree (stamps the sha)")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     args = ap.parse_args(argv)
 
+    try:
+        slots = parse_slots(args.slots) if args.slots else None
+    except ValueError as e:
+        print(f"ABORT: --slots {e}")
+        return 1
+
     budget = _budget()
-    planned, worst = len(batches()), len(batches()) * MAX_ATTEMPTS
+    bs = batches(slots)
+    planned, worst = len(bs), len(bs) * MAX_ATTEMPTS
+
     if not args.go and not args.resume:
+        if slots:
+            print(f"DRY RUN (regeneration): {len(slots)} slot(s) -> planned LLM requests = {planned}")
+            for s, d in slots:
+                print(f"  {s}/{d}")
+            print(f"worst-case with retries (x{MAX_ATTEMPTS}) = {worst}   budget = {budget}")
+            print("Writes a SEPARATE <date>_<sha>_regen.jsonl (meta: regeneration_of, reason); the "
+                  "do-not-duplicate list is extended with every kept task from the original.")
+            print(f"Run:  make gen-tasks ARGS='--go --slots {args.slots}'"
+                  "   (add --from <original>.jsonl to pin the source)")
+            return 0 if planned <= budget else 1
         print(plan_text())
         print(f"\nplanned requests = {planned}   worst-case with retries (x{MAX_ATTEMPTS}) = {worst}")
         print(f"runtime budget it will use (FLUX_BENCH_MAX_REAL_REQUESTS or default {DEFAULT_BUDGET}) = {budget}")
@@ -346,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\nRun via make (from the repo root):")
         print("  make gen-tasks                                              # this dry-run")
         print("  make gen-tasks ARGS=--go                                    # generate (budget + dirty-tree guarded)")
+        print("  make gen-tasks ARGS='--go --slots memory/hard,slack/medium' # regenerate only these slots")
         print("  make validate-tasks FILE=evals/tasks/candidates/<f>.jsonl   # validate + oracle + review sheet")
         print("  make freeze-tasks FILE=<candidates>.jsonl REVIEW=<reviewed>.review.csv")
         return 0 if planned <= budget else 1
@@ -359,15 +443,36 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ABORT: planned {planned} batches > budget {budget}; set FLUX_BENCH_MAX_REAL_REQUESTS higher.")
         return 1
 
+    # Build the do-not-duplicate list, the fingerprint, and the meta. For a
+    # regeneration the list is extended with every KEPT task from the original
+    # (all but the slots being regenerated) so the generator avoids them too.
+    dev_tasks = taskgen.load_dev_tasks()
+    fingerprint, meta_extra = _quota_fingerprint(slots), None
+    if slots:
+        try:
+            original = Path(args.from_file) if args.from_file else _detect_original()
+        except BatchFailed as e:
+            print(f"ABORT: {e}")
+            return 1
+        orig_tasks = _load_candidate_tasks(original)
+        slotset = set(slots)
+        kept = [t for t in orig_tasks if (t.get("server"), t.get("difficulty")) not in slotset]
+        dev_tasks = dev_tasks + kept
+        meta_extra = {"regeneration_of": str(original), "reason": args.reason,
+                      "regenerated_slots": [f"{s}/{d}" for s, d in slots],
+                      "kept_from_original": len(kept)}
+
+    sha = results.git_sha() + ("-dirty" if (_dirty_outside_candidates() and args.allow_dirty) else "")
+    suffix = "_regen" if slots else ""
     if args.resume:
         out, resume = Path(args.resume), True
     else:
-        sha = results.git_sha() + ("-dirty" if (_dirty_outside_candidates() and args.allow_dirty) else "")
-        out = taskgen.CANDIDATES_DIR / f"{datetime.now(UTC).strftime('%Y-%m-%d')}_{sha}.jsonl"
+        out = taskgen.CANDIDATES_DIR / f"{datetime.now(UTC).strftime('%Y-%m-%d')}_{sha}{suffix}.jsonl"
         resume = False
 
     try:
-        res = generate(out, args.model, taskgen.load_dev_tasks(), budget, resume=resume)
+        res = generate(out, args.model, dev_tasks, budget, bs=bs, fingerprint=fingerprint,
+                       meta_extra=meta_extra, resume=resume)
     except (BudgetExhausted, BatchFailed) as e:
         prog = _progress_path(out)
         done = len(json.loads(prog.read_text(encoding="utf-8"))["completed_batches"]) if prog.exists() else 0
@@ -378,6 +483,9 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"\nwrote {res['written']} tasks across {len(res['completed'])}/{res['batches']} batches "
           f"in {res['calls']} LLM calls -> {res['out']}")
+    if slots:
+        print(f"(regeneration of {meta_extra['regenerated_slots']}; "
+              f"{meta_extra['kept_from_original']} kept tasks added to do-not-duplicate)")
     print(f"NEXT:  make validate-tasks FILE={res['out']}")
     return 0
 
