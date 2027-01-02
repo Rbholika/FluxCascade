@@ -1,42 +1,49 @@
 # FluxCascade — Résumé material
 
-Two framings of the same project. Every measured number is in the guarded block of its
-version and traces to a [`18-MEASUREMENTS-LOG.md`](18-MEASUREMENTS-LOG.md) row (result
-file + commit). The D29 bullet is a **template with "pending D29"** — fill it only after
-the scored run. Name: Ritwik.
+Two framings of the same project. Every bullet follows the **XYZ** form — *accomplished
+[X] as measured by [Y] by doing [Z]* — and leads with a distinct higher-order verb. Every
+measured number sits in the guarded block of its version and traces to a
+[`18-MEASUREMENTS-LOG.md`](18-MEASUREMENTS-LOG.md) row (result file + commit). The D29
+bullet is a **template with "pending D29"** — fill it only after the scored run. Plain-text
+ATS copy: [`RESUME.txt`](RESUME.txt). Name: Ritwik.
 
 **One-line project summary.** FluxCascade — an AI gateway and MCP tool virtualizer (Go +
 Python) that selects tools per task, offloads large tool outputs, and fails over between
 providers before the first byte, with a pre-registered, reproducible benchmark.
+
+**ATS keyword line.** Go · Python · FastAPI · PostgreSQL · pgvector · BM25 (ParadeDB
+`pg_search`) · Reciprocal Rank Fusion · Redis · Docker · OpenTelemetry · Jaeger · ONNX
+embeddings · LLM · RAG · MCP · circuit breaker · streaming/SSE · CI / GitHub Actions ·
+A/B testing · applied statistics (Wilcoxon, McNemar, Holm, Wilson, bootstrap).
 
 ---
 
 ## Version A — Backend / Systems Engineer
 
 <!-- CHECK_NUMBERS:BEGIN -->
-- Built a Go AI gateway (HTTP, streaming, own circuit breaker with an injectable clock, TTFT SLA timer) that fails over between providers **only before the first forwarded byte**, keeping tool-call output correct across OpenAI/Anthropic/Gemini wire formats via a canonical↔wire transpiler; measured gateway overhead p50 **1.13 ms** (passthrough) / **2.71 ms** (per_task) at 25 rps over a zero-TTFT mock [`make loadgen`, docs/18].
-- Cut agent prompt size by selecting tools per task (hybrid BM25 + pgvector + RRF retrieval, RBAC enforced in SQL) instead of sending the full 258-tool catalog: **14.3× per-turn input-token reduction** (per_task vs full_catalog) on a synthetic benchmark [`786ac4b`, docs/18].
-- Designed a history-stateless gateway (client owns the transcript; Redis holds only the working set) so canonical form is recompiled per request — the property that makes cross-provider failover correct.
-- Enforced unauthorized-tool visibility of **0** across 150×4 roles×5 retrieval modes by putting the role-mask predicate in every SQL CTE (not a post-filter) [`d10d584`, docs/18].
-- Built flux-bench: a reproducible chaos + benchmark harness with a request-budget guard, dirty-tree guard, and byte-equal seeded reruns; provenance (`git_sha`, `config_hash`, `seed`) on every result row.
-- Found and fixed real defects under load — a 4xx masked as 503, an all-429 masked as 503 (now 429 + Retry-After), a cap-truncation scoring gap — each committed with a regression test.
+- Architected a history-stateless Go AI gateway (HTTP streaming, hand-written circuit breaker with an injectable clock, TTFT SLA timer, canonical↔wire transpiler) that fails over between providers only before the first forwarded byte, as measured by p50 gateway overhead of **1.13 ms** (passthrough) and **2.71 ms** (per_task) at **25** rps over a zero-TTFT mock, by recompiling canonical form per request so any upstream can serve the next turn [docs/18].
+- Reduced agent prompt size **14.3×** per turn (per_task vs full_catalog) as measured on a synthetic benchmark, by selecting tools per task with hybrid BM25 + pgvector + RRF retrieval instead of sending the full **258**-tool catalog [`786ac4b`, docs/18].
+- Engineered role-based access control into retrieval, as measured by unauthorized-tool visibility of **0** across **150**×**4** roles×**5** modes, by making the role-mask a predicate in every SQL CTE rather than a post-filter [`d10d584`, docs/18].
+- Diagnosed the cost of cross-provider failover, as measured by a **1157.3 ms** cold−warm prompt-eval tax on a real Groq→Ollama pair, by isolating the cache-rebuild component and reporting cold and warm separately rather than blending them [`195df47`, docs/18].
+- Optimized tail latency, as measured by synthetic tail-exceedance P(TTFT>100ms) falling **4.00%** to **0.00%** (Holm p=2.7e-12), by adding a cache-aware gap-rule hedged-request delay and validating it in a pre-registered, guarded run [`8b142c5`, docs/18].
 <!-- CHECK_NUMBERS:END -->
 - **[D29 template, pending D29]** "Scaled the central tool-selection claim from N=6 to a
-  pre-registered 24-task paired benchmark (exact Wilcoxon + McNemar, Holm-adjusted); per_task
-  improved selection F1 by __ and completion by __ (p=__, __)." — **pending D29**.
+  pre-registered 24-task paired benchmark (exact Wilcoxon + McNemar, Holm-adjusted), as
+  measured by selection F1 improving by __ and completion by __ (p=__), by freezing fresh
+  tasks from a different model before any scoring." — **pending D29**.
 
 ## Version B — AI / ML Engineer
 
 <!-- CHECK_NUMBERS:BEGIN -->
-- Built a Tool-RAG layer (fastembed ONNX `bge-small-en-v1.5`, no PyTorch; BM25 via ParadeDB `pg_search` + pgvector, fused with RRF) that retrieves the right tools per task; hybrid recall@5 **0.683** (MRR **0.538**), best of a four-way ablation [`d10d584`, docs/18].
-- Measured per-task vs full-catalog selection F1 **0.633** vs **0.211** at N=6 on a free-tier model (`gemini-3.5-flash-lite`) — directional (95% Wilson intervals overlap; scaled test pending D29) — with a **14.3×** per-turn token reduction [`786ac4b`, docs/18].
-- Designed a deterministic evaluation (no LLM-as-judge): per-task F1 over tools actually called + world-state assertions; world-state scoring caught a model claiming a step it never performed.
-- Pre-registered a scaled benchmark (D29): a fresh synthetic task set written by a *different* model than the one scored, oracle-checked and reviewed blind to any selection output, frozen in a commit before scoring, with a hard grounding gate that rejects fabricated gold.
-- Ran disciplined statistics: 95% Wilson intervals on every rate, exact paired tests for the scaled claim, and right-censoring of cancelled hedge probes. A pre-registered tail-exceedance metric, P(TTFT>100ms), **measured** the gap-aware hedge **delay rule** cutting a synthetic 10% injected tail from **4.00%** to **0.00%** (Holm p=2.7e-12) — the metric measured the effect; the delay rule caused it [`8b142c5`, docs/18].
-- Measured a real provider's implicit prompt cache end-to-end over the streaming path (warm **94/95** cached vs cold **0/103**) [`6cc76fe`, docs/18].
+- Designed a Tool-RAG retrieval layer (fastembed ONNX `bge-small-en-v1.5`, no PyTorch; BM25 via ParadeDB `pg_search` + pgvector; Reciprocal Rank Fusion), as measured by hybrid recall@5 **0.683** and MRR **0.538** — best of a four-way ablation — by fusing lexical and vector rankings [`d10d584`, docs/18].
+- Evaluated per-task vs full-catalog tool selection, as measured by selection F1 **0.633** vs **0.211** at N=6 (directional — Wilson intervals overlap, scaled test pending D29), by scoring the tools the model actually called against equivalence-aware gold [`786ac4b`, docs/18].
+- Validated end-to-end task completion on a free-tier model, as measured by Gemini per_task **3/6** (**0.50**) vs full_catalog **1/6** (**0.17**), by deterministic world-state assertions (no LLM-as-judge) that caught a model narrating a read it never performed [`786ac4b`, docs/18].
+- Quantified a real provider's implicit prompt cache on the streaming path, as measured by warm **94/95** prompt tokens cached vs cold **0/103**, by capturing `cached_input_tokens` through `stream_options` over the OpenAI-compat endpoint [`6cc76fe`, docs/18].
+- Developed a pre-registered statistics layer (exact Wilcoxon, McNemar, Holm; Wilson intervals; bootstrap; censoring), as measured by a tail-exceedance metric showing **4.00%** to **0.00%** (Holm p=2.7e-12) for the gap-aware hedge rule, by pairing arms on common random numbers and right-censoring cancelled probes [`8b142c5`, docs/18].
 <!-- CHECK_NUMBERS:END -->
 - **[D29 template, pending D29]** "Confirmed (or refuted) the per-task selection advantage
-  at N=24 with a pre-registered paired design: selection F1 p=__, completion p=__, Holm-adjusted."
+  at N=24 with a pre-registered paired design, as measured by selection-F1 p=__ and
+  completion p=__ (Holm-adjusted), by scoring fresh tasks blind to any selection output."
   — **pending D29**.
 
 ---
