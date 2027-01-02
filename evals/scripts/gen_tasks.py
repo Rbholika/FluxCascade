@@ -122,7 +122,7 @@ def plan_text() -> str:
         out.append(f"  batch {i}: " + ", ".join(f"{s}/{d}" for s, d in b))
     eligible = taskgen.gold_eligible_ids(_catalog_ids())
     out += ["", (f"mocked servers: {len(taskgen.mock_servers())}  mocked tools: {len(REGISTRY)}  "
-                 f"gold-eligible (mock ∩ catalog): {len(eligible)}"),
+                 f"gold-eligible (mock-backed and catalog): {len(eligible)}"),
             f"generator model: {DEFAULT_MODEL} (!= scored gemini-3.5-flash-lite; B3 bias guard)"]
     return "\n".join(out)
 
@@ -178,7 +178,11 @@ def main(argv: list[str] | None = None) -> int:
         print(plan_text())
         print(f"\nbudget (FLUX_BENCH_MAX_REAL_REQUESTS or default) = {budget} -> "
               f"{'OK' if len(batches()) <= budget else 'EXCEEDS BUDGET'}")
-        print("re-run with --go to generate (writes evals/tasks/candidates/<date>_<sha>.jsonl)")
+        print("\nRun via make (from the repo root):")
+        print("  make gen-tasks                                              # this dry-run")
+        print("  make gen-tasks ARGS=--go                                    # generate (budget + dirty-tree guarded)")
+        print("  make validate-tasks FILE=evals/tasks/candidates/<f>.jsonl   # validate + oracle + review sheet")
+        print("  make freeze-tasks FILE=<candidates>.jsonl REVIEW=<reviewed>.review.csv")
         return 0 if len(batches()) <= budget else 1
 
     if results.tree_dirty() and not args.allow_dirty:

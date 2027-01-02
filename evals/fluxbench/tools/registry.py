@@ -446,10 +446,12 @@ REGISTRY: dict[str, ToolSpec] = {
                  _t_create_incident, mutates=True),
         ToolSpec("github-official__list_pull_requests", "List pull requests.",
                  _p(state="open|closed|all"), _t_list_pull_requests),
-        ToolSpec("github-official__get_pull_request", "Get one pull request by number.",
-                 _p(pull_number="PR number"), _t_get_pull_request),
-        ToolSpec("github-official__get_pull_request_files", "List files changed in a PR.",
-                 _p(pull_number="PR number"), _t_get_pull_request_files),
+        # These two live on github-ARCHIVED in the catalog, not github-official
+        # (audit, D29 follow-up); keyed verbatim so the mock id is a real, offered,
+        # selectable catalog id. No dev task used the old mis-qualified ids, so no
+        # published M2/M6 row was affected (no incident).
+        _rt("github-archived__get_pull_request", _t_get_pull_request),
+        _rt("github-archived__get_pull_request_files", _t_get_pull_request_files),
         ToolSpec("github-official__get_file_contents", "Read a file from the repo.",
                  _p(path="repo-relative path"), _t_get_file_contents),
         ToolSpec("git__git_log", "Show recent commits.",

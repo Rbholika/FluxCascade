@@ -25,6 +25,8 @@ _VERBATIM = [
     "sqlite__list_tables", "sqlite__describe_table",
     "postgres__query", "fetch__fetch",
     "brave-search__brave_web_search", "brave-search__brave_local_search",
+    # re-qualified from github-official to their real catalog server (audit fix)
+    "github-archived__get_pull_request", "github-archived__get_pull_request_files",
 ]
 
 

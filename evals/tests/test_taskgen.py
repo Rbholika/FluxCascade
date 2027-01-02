@@ -163,12 +163,18 @@ def test_freeze_writes_kept_and_drops(tmp_path):
 
 # ---- gen_tasks plan (pure parts; no LLM) -----------------------------------
 
-def test_gen_tasks_plan_is_six_batches_and_gold_eligible_excludes_noncatalog():
+def test_gen_tasks_plan_is_six_batches_and_only_offers_gold_eligible():
     import scripts.gen_tasks as gt
+    from fluxbench.tools import REGISTRY
     bs = gt.batches()
     assert len(bs) == 6 and all(len(b) == 4 for b in bs)
     assert "planned LLM requests = 6" in gt.plan_text()
     block = gt._tool_catalog_block(CATALOG_IDS)
-    assert "sqlite__read_query" in block
-    # legacy mock ids that are not catalog ids must not be offered as gold
-    assert "github-official__get_pull_request_files" not in block
+    offered = [ln.split(" | ", 1)[0].lstrip("- ").strip()
+               for ln in block.splitlines() if ln.startswith("- ")]
+    assert "sqlite__read_query" in offered
+    # every offered gold tool is both mock-backed and a real catalog id
+    assert all(q in REGISTRY and q in CATALOG_IDS for q in offered)
+    # the re-qualified PR tool is now offered; the old mis-qualified id is gone
+    assert "github-archived__get_pull_request" in offered
+    assert "github-official__get_pull_request" not in offered

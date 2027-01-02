@@ -26,7 +26,8 @@ VENV_PY := $(VENV_BIN)/python
 .DEFAULT_GOAL := help
 
 .PHONY: help preflight venv up up-obs down ps psql redis-cli migrate seed \
-        run-gw run-ret run-mock test test-int bench loadgen smoke-real lint fmt
+        run-gw run-ret run-mock test test-int bench loadgen smoke-real lint fmt \
+        gen-tasks validate-tasks freeze-tasks
 
 help: ## List available targets
 	@echo "FluxCascade targets:"
@@ -44,6 +45,17 @@ venv: ## Create the shared .venv and install both packages + dev tools
 	$(PYTHON) -m venv .venv
 	$(VENV_PY) -m pip install --upgrade pip
 	$(VENV_PY) -m pip install -e retrieval-py -e evals -r requirements-dev.txt
+
+D29_PY := PYTHONPATH=evals PYTHONUTF8=1 $(VENV_PY)   # task-set scripts; force UTF-8 stdout (cp1252 consoles)
+
+gen-tasks: ## D29: plan the candidate-task generation (dry-run); ARGS=--go to generate
+	$(D29_PY) -m scripts.gen_tasks $(ARGS)
+
+validate-tasks: ## D29: validate + oracle-replay a candidates file; writes a review sheet. FILE=<candidates.jsonl>
+	$(D29_PY) -m scripts.validate_tasks $(FILE)
+
+freeze-tasks: ## D29: freeze reviewed keepers into the confirmatory set. FILE=<candidates.jsonl> REVIEW=<reviewed.csv>
+	$(D29_PY) -m scripts.freeze_tasks $(FILE) $(REVIEW)
 
 lint: ## Static checks: gofmt + go vet + ruff + README number-check (from the venv)
 	cd gateway-go && test -z "$$(gofmt -l .)" || { echo "gofmt: these files need formatting (run 'make fmt'):"; gofmt -l .; exit 1; }
