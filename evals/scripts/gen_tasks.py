@@ -12,17 +12,28 @@ duplicate" — never any retrieval or tool-selection output (anti-bias, D29).
 Synthetic only. Output: evals/tasks/candidates/<date>_<sha>.jsonl (gold set; not
 scored, not frozen, until validated + reviewed).
 
-Run:  python -m scripts.gen_tasks --dry-run     # plan, no call (default)
-      python -m scripts.gen_tasks --go          # calls the LLM (budget + dirty-tree guarded)
+Transient failures (5xx, 429, transport) are retried up to 3 attempts per batch
+(backoff 15s/45s, Retry-After wins); every attempt counts against the runtime
+budget and the budget is never exceeded. Each finished batch is appended to the
+candidates file immediately with a sidecar .progress.json, so a crash loses
+nothing and --resume continues where it stopped.
+
+Run:  python -m scripts.gen_tasks --dry-run          # plan, no call (default)
+      python -m scripts.gen_tasks --go               # calls the LLM (budget + dirty-tree guarded)
+      python -m scripts.gen_tasks --resume <file>    # continue an interrupted run
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
+
+import httpx
 
 # Run from the evals/ dir (python -m scripts.gen_tasks) so fluxbench imports.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -38,7 +49,17 @@ from fluxbench.datasets.gen_queries import (
 from fluxbench.tools import REGISTRY
 
 DEFAULT_MODEL = "gemini-3.8-flash"
-DEFAULT_BUDGET = 6  # <= 6 generation requests per run
+DEFAULT_BUDGET = 6          # planned requests with no retries (6 batches)
+MAX_ATTEMPTS = 3            # per batch: 1 try + up to 2 retries on a transient error
+BACKOFFS = (15.0, 45.0)     # seconds to wait after attempt 1, then attempt 2 (Retry-After wins)
+
+
+class BudgetExhausted(RuntimeError):
+    """The runtime request budget was hit (possibly mid-retry). Stop cleanly."""
+
+
+class BatchFailed(RuntimeError):
+    """A batch could not be completed (transient retries used up, or fail-fast)."""
 
 FIXTURE_WORLD = """The mock world tasks run against. Write assertions against THIS state only.
 - sqlite: table tickets(id,title,status,assignee,priority), 5 seeded rows; statuses open/in_progress/closed.
@@ -132,70 +153,194 @@ def _budget() -> int:
     return int(env) if env and env.strip() else DEFAULT_BUDGET
 
 
-def generate(out: Path, model: str, dev_tasks: list[dict], budget: int) -> dict:
-    import httpx
-    tasks: list[dict] = []
-    calls = 0
+def _quota_fingerprint() -> str:
+    raw = json.dumps({"slots": taskgen.QUOTA_SLOTS, "per_server": taskgen.PRIMARY_QUOTA,
+                      "per_difficulty": taskgen.DIFFICULTY_QUOTA}, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _retry_after(resp: httpx.Response) -> float | None:
+    val = resp.headers.get("retry-after")
+    try:
+        return float(val) if val is not None else None
+    except ValueError:
+        return None
+
+
+def _progress_path(out: Path) -> Path:
+    return out.with_name(out.stem + ".progress.json")
+
+
+def _write_progress(path: Path, *, sha: str, model: str, fp: str,
+                    completed: set[int], attempts: dict[str, int], calls: int) -> None:
+    path.write_text(json.dumps({
+        "git_sha": sha, "model": model, "quota_fingerprint": fp,
+        "completed_batches": sorted(completed), "attempts": attempts, "calls": calls,
+    }, indent=2) + "\n", encoding="utf-8")
+
+
+def _call_with_retries(client: httpx.Client, model: str, api_key: str, prompt: str,
+                       *, spend, sleep) -> dict:
+    """Call Gemini for one batch, retrying ONLY transient failures (5xx, 429,
+    transport) up to MAX_ATTEMPTS. Every attempt calls spend() first, so it counts
+    against the runtime budget and can raise BudgetExhausted mid-retry. A non-429
+    4xx / auth error fails fast (BatchFailed, no retry)."""
+    last = ""
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        spend()  # counts this attempt; raises BudgetExhausted if the cap is hit
+        wait: float | None = None
+        try:
+            return call_gemini(client, model, api_key, prompt)
+        except PolicyError as e:
+            raise BatchFailed(f"auth/policy error (4xx, no retry): {e}") from e
+        except RateLimited as e:
+            last, wait = "HTTP 429", e.retry_after
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            if not (500 <= code < 600):
+                raise BatchFailed(f"HTTP {code} (non-429 4xx, no retry)") from e
+            last, wait = f"HTTP {code}", _retry_after(e.response)
+        except httpx.TransportError as e:
+            last = f"transport error {type(e).__name__}"
+        if attempt >= MAX_ATTEMPTS:
+            raise BatchFailed(f"failed after {MAX_ATTEMPTS} attempts (last: {last})")
+        sleep(wait if wait is not None else BACKOFFS[min(attempt - 1, len(BACKOFFS) - 1)])
+    raise BatchFailed("unreachable")  # pragma: no cover
+
+
+def generate(out: Path, model: str, dev_tasks: list[dict], budget: int, *,
+             client: httpx.Client | None = None, sleep=time.sleep,
+             api_key: str | None = None, resume: bool = False) -> dict:
+    """Generate tasks batch-by-batch, persisting each finished batch to `out`
+    immediately and recording progress in a sidecar, so a crash loses nothing and
+    --resume can continue. Transient errors are retried (bounded); the runtime
+    budget counts every attempt and is never exceeded."""
     catalog_ids = _catalog_ids()
-    with httpx.Client() as client:
-        for b in batches():
-            if calls >= budget:  # runtime budget guard (every real request counts)
-                raise RuntimeError(f"request budget {budget} reached before all batches")
-            api_key = load_api_key("GEMINI_API_KEY")
-            if not api_key:
-                raise RuntimeError("GEMINI_API_KEY not visible; set it or add to .env")
-            calls += 1
-            try:
-                resp = call_gemini(client, model, api_key, build_prompt(b, dev_tasks, catalog_ids))
-                items = json.loads(resp["candidates"][0]["content"]["parts"][0]["text"])
-            except RateLimited as e:
-                raise RuntimeError(f"rate limited (retry-after {e.retry_after})") from e
-            except PolicyError:
-                raise
-            for it in items if isinstance(items, list) else []:
-                if isinstance(it, dict):
-                    it.setdefault("synthetic", True)
-                    tasks.append(it)
-    meta = {"kind": "meta", "generator_model": model,
-            "generated_at": datetime.now(UTC).strftime("%Y-%m-%d"),
-            "git_sha": results.git_sha(), "synthetic": True, "count": len(tasks),
-            "note": "D29 candidate tasks. Not validated/frozen. Bias guard: generator != scored model."}
+    bs = batches()
+    prog_path = _progress_path(out)
+    sha, fp = results.git_sha(), _quota_fingerprint()
+    completed: set[int] = set()
+    attempts: dict[str, int] = {}
+    calls0 = 0
+
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join([json.dumps(meta)] + [json.dumps(t) for t in tasks]) + "\n", encoding="utf-8")
-    return {"written": len(tasks), "calls": calls, "out": str(out)}
+    if resume:
+        if not prog_path.exists():
+            raise BatchFailed(f"--resume: no progress file at {prog_path}")
+        prog = json.loads(prog_path.read_text(encoding="utf-8"))
+        if (prog.get("git_sha"), prog.get("model"), prog.get("quota_fingerprint")) != (sha, model, fp):
+            raise BatchFailed("--resume refused: git_sha/model/quota differ from the progress file; "
+                              "the plan changed — start a fresh run instead of resuming")
+        completed = set(prog.get("completed_batches", []))
+        attempts = dict(prog.get("attempts", {}))
+        calls0 = int(prog.get("calls", 0))
+    else:
+        meta = {"kind": "meta", "generator_model": model,
+                "generated_at": datetime.now(UTC).strftime("%Y-%m-%d"),
+                "git_sha": sha, "quota_fingerprint": fp, "synthetic": True,
+                "note": "D29 candidate tasks. Not validated/frozen. Bias guard: generator != scored model."}
+        out.write_text(json.dumps(meta) + "\n", encoding="utf-8")
+        _write_progress(prog_path, sha=sha, model=model, fp=fp,
+                        completed=completed, attempts=attempts, calls=calls0)
+
+    api_key = api_key or load_api_key("GEMINI_API_KEY")
+    if not api_key:
+        raise BatchFailed("GEMINI_API_KEY not visible; set it or add it to .env, then retry")
+
+    state = {"calls": calls0}
+
+    def spend() -> None:
+        if state["calls"] >= budget:
+            raise BudgetExhausted(
+                f"runtime budget {budget} (FLUX_BENCH_MAX_REAL_REQUESTS) reached — stopping cleanly")
+        state["calls"] += 1
+
+    own = client is None
+    client = client or httpx.Client()
+    written = 0
+    try:
+        try:
+            for idx, b in enumerate(bs):
+                if idx in completed:
+                    continue
+                before = state["calls"]
+                resp = _call_with_retries(client, model, api_key,
+                                          build_prompt(b, dev_tasks, catalog_ids), spend=spend, sleep=sleep)
+                items = json.loads(resp["candidates"][0]["content"]["parts"][0]["text"])
+                batch_tasks = [{**it, "synthetic": it.get("synthetic", True)}
+                               for it in (items if isinstance(items, list) else []) if isinstance(it, dict)]
+                with out.open("a", encoding="utf-8") as fh:  # append as soon as the batch finishes
+                    for t in batch_tasks:
+                        fh.write(json.dumps(t) + "\n")
+                written += len(batch_tasks)
+                completed.add(idx)
+                attempts[str(idx)] = attempts.get(str(idx), 0) + (state["calls"] - before)
+                _write_progress(prog_path, sha=sha, model=model, fp=fp,
+                                completed=completed, attempts=attempts, calls=state["calls"])
+        except (BudgetExhausted, BatchFailed):
+            # Persist the spent-request count (completed set unchanged) so the
+            # budget is accounted for even across a later --resume; then re-raise.
+            _write_progress(prog_path, sha=sha, model=model, fp=fp,
+                            completed=completed, attempts=attempts, calls=state["calls"])
+            raise
+    finally:
+        if own:
+            client.close()
+    return {"written": written, "calls": state["calls"], "out": str(out),
+            "progress": str(prog_path), "completed": sorted(completed), "batches": len(bs)}
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Generate D29 candidate tasks (build only).")
     ap.add_argument("--go", action="store_true", help="call the LLM (default is dry-run)")
     ap.add_argument("--dry-run", action="store_true", help="plan only (the default; accepted for clarity)")
+    ap.add_argument("--resume", metavar="CANDIDATES", help="resume an interrupted run's candidates .jsonl")
     ap.add_argument("--allow-dirty", action="store_true", help="permit a dirty tree (stamps the sha)")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     args = ap.parse_args(argv)
 
     budget = _budget()
-    if not args.go:
+    planned, worst = len(batches()), len(batches()) * MAX_ATTEMPTS
+    if not args.go and not args.resume:
         print(plan_text())
-        print(f"\nbudget (FLUX_BENCH_MAX_REAL_REQUESTS or default) = {budget} -> "
-              f"{'OK' if len(batches()) <= budget else 'EXCEEDS BUDGET'}")
+        print(f"\nplanned requests = {planned}   worst-case with retries (x{MAX_ATTEMPTS}) = {worst}")
+        print(f"runtime budget it will use (FLUX_BENCH_MAX_REAL_REQUESTS or default {DEFAULT_BUDGET}) = {budget}")
+        print("Recommend: export FLUX_BENCH_MAX_REAL_REQUESTS=12  "
+              "(headroom for retries, under the generator's RPD 20)")
         print("\nRun via make (from the repo root):")
         print("  make gen-tasks                                              # this dry-run")
         print("  make gen-tasks ARGS=--go                                    # generate (budget + dirty-tree guarded)")
         print("  make validate-tasks FILE=evals/tasks/candidates/<f>.jsonl   # validate + oracle + review sheet")
         print("  make freeze-tasks FILE=<candidates>.jsonl REVIEW=<reviewed>.review.csv")
-        return 0 if len(batches()) <= budget else 1
+        return 0 if planned <= budget else 1
 
     if results.tree_dirty() and not args.allow_dirty:
         print("ABORT: dirty tree. Commit first, or pass --allow-dirty.")
         return 1
-    if len(batches()) > budget:
-        print(f"ABORT: planned {len(batches())} > budget {budget}")
+    if planned > budget:
+        print(f"ABORT: planned {planned} batches > budget {budget}; set FLUX_BENCH_MAX_REAL_REQUESTS higher.")
         return 1
-    sha = results.git_sha() + ("-dirty" if (results.tree_dirty() and args.allow_dirty) else "")
-    out = taskgen.CANDIDATES_DIR / f"{datetime.now(UTC).strftime('%Y-%m-%d')}_{sha}.jsonl"
-    res = generate(out, args.model, taskgen.load_dev_tasks(), budget)
-    print(f"wrote {res['written']} candidate tasks in {res['calls']} LLM calls -> {res['out']}")
-    print("NEXT: python -m scripts.validate_tasks <file>  (then human review, then freeze)")
+
+    if args.resume:
+        out, resume = Path(args.resume), True
+    else:
+        sha = results.git_sha() + ("-dirty" if (results.tree_dirty() and args.allow_dirty) else "")
+        out = taskgen.CANDIDATES_DIR / f"{datetime.now(UTC).strftime('%Y-%m-%d')}_{sha}.jsonl"
+        resume = False
+
+    try:
+        res = generate(out, args.model, taskgen.load_dev_tasks(), budget, resume=resume)
+    except (BudgetExhausted, BatchFailed) as e:
+        prog = _progress_path(out)
+        done = len(json.loads(prog.read_text(encoding="utf-8"))["completed_batches"]) if prog.exists() else 0
+        print(f"\nSTOPPED: {e}")
+        print(f"{done}/{planned} batches saved -> {out}")
+        print(f"resume with:  make gen-tasks ARGS='--resume {out}'   (finished batches are kept)")
+        return 2
+
+    print(f"\nwrote {res['written']} tasks across {len(res['completed'])}/{res['batches']} batches "
+          f"in {res['calls']} LLM calls -> {res['out']}")
+    print(f"NEXT:  make validate-tasks FILE={res['out']}")
     return 0
 
 

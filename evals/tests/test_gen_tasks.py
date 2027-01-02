@@ -1,0 +1,108 @@
+"""Robustness tests for scripts/gen_tasks.py generation (no real calls).
+
+A mocked httpx transport returns a scripted sequence of HTTP statuses so we can
+exercise: transient retry (503/429 then 200), retry exhaustion (3x503) keeping
+earlier batches, budget exhaustion mid-retry, --resume skipping finished batches,
+and fail-fast on a non-429 4xx. Sleep is stubbed so tests are instant.
+"""
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+import scripts.gen_tasks as gt
+from fluxbench import taskgen
+
+DEV = taskgen.load_dev_tasks()
+MODEL = gt.DEFAULT_MODEL
+OK_BODY = {"candidates": [{"content": {"parts": [{"text": "[]"}]}}]}
+
+
+def scripted_client(statuses: list[int]) -> httpx.Client:
+    seq = iter(statuses)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        code = next(seq)
+        if code == 200:
+            return httpx.Response(200, json=OK_BODY)
+        headers = {"retry-after": "1"} if code == 429 else {}
+        return httpx.Response(code, json={"error": "boom"}, headers=headers)
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _gen(out, statuses, budget, *, resume=False):
+    with scripted_client(statuses) as client:
+        return gt.generate(out, MODEL, DEV, budget, client=client,
+                           sleep=lambda *_a, **_k: None, api_key="test", resume=resume)
+
+
+def _progress(out):
+    return json.loads(gt._progress_path(out).read_text(encoding="utf-8"))
+
+
+def test_503_then_200_succeeds(tmp_path):
+    out = tmp_path / "cand.jsonl"
+    # batch 1: 503 then 200; batches 2-6: 200 each  => 7 calls, all 6 complete
+    res = _gen(out, [503, 200, 200, 200, 200, 200, 200], budget=20)
+    assert res["completed"] == [0, 1, 2, 3, 4, 5]
+    assert res["calls"] == 7
+    assert _progress(out)["completed_batches"] == [0, 1, 2, 3, 4, 5]
+
+
+def test_429_then_200_succeeds(tmp_path):
+    out = tmp_path / "cand.jsonl"
+    res = _gen(out, [429, 200, 200, 200, 200, 200, 200], budget=20)
+    assert res["completed"] == [0, 1, 2, 3, 4, 5] and res["calls"] == 7
+
+
+def test_three_503_stops_with_earlier_batches_kept(tmp_path):
+    out = tmp_path / "cand.jsonl"
+    # batch 1 ok; batch 2 fails 3x503
+    with pytest.raises(gt.BatchFailed, match="after 3 attempts"):
+        _gen(out, [200, 503, 503, 503], budget=20)
+    prog = _progress(out)
+    assert prog["completed_batches"] == [0]   # batch 1 persisted
+    assert prog["calls"] == 4                  # 1 (ok) + 3 (failed retries)
+
+
+def test_budget_exhaustion_mid_retry_stops_cleanly(tmp_path):
+    out = tmp_path / "cand.jsonl"
+    # budget 2: batch 1 burns 2 attempts on 503, the 3rd attempt hits the cap
+    with pytest.raises(gt.BudgetExhausted, match="budget 2"):
+        _gen(out, [503, 503, 503], budget=2)
+    prog = _progress(out)
+    assert prog["completed_batches"] == []     # nothing finished
+    assert prog["calls"] == 2                   # never exceeded the budget
+
+
+def test_resume_skips_completed_batches(tmp_path):
+    out = tmp_path / "cand.jsonl"
+    # run A: batches 1-2 ok, batch 3 fails 3x503
+    with pytest.raises(gt.BatchFailed):
+        _gen(out, [200, 200, 503, 503, 503], budget=20)
+    assert _progress(out)["completed_batches"] == [0, 1]
+    calls_a = _progress(out)["calls"]
+    # run B: resume; only batches 3-6 should be called (4 x 200)
+    res = _gen(out, [200, 200, 200, 200], budget=20, resume=True)
+    assert res["completed"] == [0, 1, 2, 3, 4, 5]
+    assert res["calls"] == calls_a + 4          # running total carried across the resume
+
+
+def test_resume_refuses_when_model_differs(tmp_path):
+    out = tmp_path / "cand.jsonl"
+    with pytest.raises(gt.BatchFailed):
+        _gen(out, [200, 503, 503, 503], budget=20)   # completes batch 0, then fails
+    with scripted_client([200, 200, 200, 200, 200]) as client, \
+            pytest.raises(gt.BatchFailed, match="resume refused"):
+        gt.generate(out, "some-other-model", DEV, 20, client=client,
+                    sleep=lambda *_a, **_k: None, api_key="test", resume=True)
+
+
+def test_non_429_4xx_fails_fast(tmp_path):
+    out = tmp_path / "cand.jsonl"
+    with pytest.raises(gt.BatchFailed, match="non-429 4xx"):
+        _gen(out, [400], budget=20)
+    assert _progress(out)["calls"] == 1          # one attempt, no retry
+    assert _progress(out)["completed_batches"] == []

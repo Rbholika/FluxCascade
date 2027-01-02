@@ -18,7 +18,7 @@ Severities: **security** (an exposure or an authorization default), **data-integ
 number or dataset could have been wrong), **correctness** (the gateway would behave
 wrongly), **dev-experience** (cost time, no shipped-artifact risk).
 
-**This log holds 78 incidents** (A–G below), all **fixed** (E28 resolved in Phase 3 — the per_task overhead split is now measured, not inferred; its re-measurement surfaced E31; the D28 hedge work surfaced E32, a post-hoc verdict relabel caught in review, then E33 — a budget that wedged shut — E34 — an estimator that censored its own tail — E35 — a hash used as an RNG whose clustered draws were caught before use — E36 — the E33 wedge reintroduced by the E32 concurrency change, caught only by CI `-race` — E37 — a warmth cache shared across sweep cells that starved the estimator and masked the gap rule, caught by instrumenting instead of theorising — and E38/E39, two Part-C dev-experience papercuts, an empty env var that crashed the budget guard and a dry-run that printed the wrong max_tokens). A
+**This log holds 79 incidents** (A–G below), all **fixed** (E28 resolved in Phase 3 — the per_task overhead split is now measured, not inferred; its re-measurement surfaced E31; the D28 hedge work surfaced E32, a post-hoc verdict relabel caught in review, then E33 — a budget that wedged shut — E34 — an estimator that censored its own tail — E35 — a hash used as an RNG whose clustered draws were caught before use — E36 — the E33 wedge reintroduced by the E32 concurrency change, caught only by CI `-race` — E37 — a warmth cache shared across sweep cells that starved the estimator and masked the gap rule, caught by instrumenting instead of theorising — and E38/E39, two Part-C dev-experience papercuts, an empty env var that crashed the budget guard and a dry-run that printed the wrong max_tokens — and E40, the first D29 `gen_tasks --go` run crashing on a 503 with no retry and no partial persistence, now retry-bounded-against-budget and resumable). A
 separate **Findings** section records a discovery that was not a bug, and a **Guardrails**
 section records the checks that caught problems by design. Counts match the summary table.
 
@@ -759,6 +759,16 @@ section records the checks that caught problems by design. Counts match the summ
 - **Test/guardrail:** `test_ttft_trace_dry_run_shows_real_max_tokens`.
 - **Status:** **fixed** (Phase 3) · **Severity:** dev-experience · **Category:** dev-experience (display-only; budget math was already correct).
 
+### E40 — gen_tasks had no transient-error handling or partial persistence
+- **Phase/step:** Phase 4 (D29, first `gen_tasks --go` run).
+- **Symptom:** `scripts/gen_tasks.py --go` crashed on **batch 1** with an uncaught `httpx.HTTPStatusError` — a **503** from `gemini-3.8-flash` (transient overload). **Nothing was written** (the old code built the whole task list in memory and wrote the file only at the very end), so the crash threw away the run and any budget already spent on it.
+- **Detected:** the first real `--go` run (a 503 on the opening batch).
+- **Root cause:** two gaps. (1) No retry: `call_gemini`'s `raise_for_status()` surfaced 5xx straight to the top; only 429/401/403 were handled, and not with a backoff. (2) No incremental persistence: tasks were written once at the end, so a failure in any batch lost every finished batch.
+- **Fix:** (a) `_call_with_retries` retries **only transient** failures (5xx, 429, transport) up to **3 attempts/batch** with backoff **15s/45s** (Retry-After wins); a non-429 4xx / auth error **fails fast** with no retry. **Every attempt** calls `spend()`, which counts it against `FLUX_BENCH_MAX_REAL_REQUESTS` and raises `BudgetExhausted` rather than exceed it. (b) Each finished batch is **appended to the candidates `.jsonl` immediately**, with a sidecar `<stem>.progress.json` (completed batch indices, attempts, git_sha, model, spent calls) written after every batch and on failure; `--resume <candidates>` skips completed batches and **refuses** if git_sha/model/quota-fingerprint differ. The dry-run now prints planned (6) vs worst-case-with-retries (18) and the budget it will use.
+- **Test/guardrail:** `evals/tests/test_gen_tasks.py` (mocked transport): 503-then-200 and 429-then-200 succeed; 3×503 stops with earlier batches kept; budget exhaustion mid-retry stops without exceeding the cap; `--resume` skips finished batches and refuses a changed plan; a non-429 4xx fails fast.
+- **Lesson:** "Any real-provider batch job must be **retry-bounded against its budget** and **resumable** — persist each unit of work as it finishes, never only at the end."
+- **Status:** **fixed** (Phase 4) · **Severity:** dev-experience · **Category:** dev-experience (tooling robustness; no measurement affected — no tasks had been generated yet).
+
 ## F · Provider protocol
 
 ### F1 — Gemini follow-up turns failed (the thought-signature saga)
@@ -931,6 +941,7 @@ Not incidents — the checks that are *supposed* to stop a bad run, and did.
 | E37 | warmth cache shared across sweep cells → cold estimator starved → gap rule masked | method | correctness | fixed | Phase 3 (flush + starvation guard) |
 | E38 | empty env var crashed the budget guard (`int("")`) | dev-experience | dev-experience | fixed | Phase 3 (`int_env`) |
 | E39 | ttft-trace dry-run showed max_tokens 1024 not the 16 it sends | dev-experience | dev-experience | fixed | Phase 3 (plan carries max_tokens) |
+| E40 | gen_tasks crashed on a 503 — no retry, no partial persistence | dev-experience | dev-experience | fixed | Phase 4 (retry-bounded + resumable) |
 | F1 | Gemini follow-up died (thought_signature) | protocol | correctness | fixed | `2c53068`→`d5cf2cf`→`176e97d`/`786ac4b` |
 | F2 | Groq llama-3.3-70b unavailable → gpt-oss-20b | protocol | correctness | fixed | `5106256` |
 | F3 | full_catalog infeasible on Groq TPM → M2 on Gemini | protocol | data-integrity | fixed | `5106256`/`126f4c4` |
