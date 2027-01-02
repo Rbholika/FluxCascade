@@ -3,9 +3,10 @@
 Works whose ideas FluxCascade actually uses, each with one line on what it is and **where
 it lives in this repo** (file / function / ADR). DOIs and arXiv ids are omitted because
 none are recorded in the repo; title, authors, venue and year only (per the project's
-"don't invent external fields" rule). A citation is listed only if the repo uses the idea
-— e.g. splitmix64 is **not** cited, because CRN here pairs on a shared per-request nonce
-(`cmd/hedgesweep/main.go`), not a splittable PRNG.
+"don't invent external fields" rule). A citation is listed only if the repo uses the idea.
+CRN here pairs arms on a shared per-request nonce (`cmd/hedgesweep/main.go`); the nonce is
+folded with FNV-1a (a standard non-cryptographic hash, no citation) and finalized with
+**splitmix64** (`internal/chaos/chaos.go`), which is cited at its call site.
 
 ## Tool retrieval & prompt bloat (the thesis)
 - **Gan & Sun, "RAG-MCP: Mitigating Prompt Bloat in LLM Tool Selection via Retrieval-Augmented Generation", 2025.** Retrieve the relevant MCP tools per task instead of sending the whole catalog. *Used as the project's core thesis:* per-task tool selection in `gateway-go/internal/toolsel/` (`select.go`, `retriever.go`); ADR **D1**; metric **M2**.
@@ -28,6 +29,7 @@ none are recorded in the repo; title, authors, venue and year only (per the proj
 - **Mann & Whitney, "On a test of whether one of two random variables is stochastically larger than the other", Annals of Mathematical Statistics 1947.** A rank test for two independent samples. *Used for:* cold-vs-warm TTFT distribution comparison (`docs/18` ttft-trace row).
 - **Kaplan & Meier, "Nonparametric estimation from incomplete observations", JASA 1958.** The canonical treatment of right-censored observations. *Used as:* the basis for right-censoring cancelled hedge-loser probes as lower bounds in the latency stats (E34; `stats.py`, `cmd/hedgesweep`).
 - **Jenks, natural-breaks (optimal data classification), 1967.** Split one-dimensional data at its largest natural gaps. *Used for:* the hedge **gap rule**'s largest-gap / natural-breaks split in log space (`gateway-go/internal/router/hedge.go`).
+- **Steele, Lea & Flood, "Fast splittable pseudorandom number generators", OOPSLA 2014.** Introduces splitmix64 and its strong bijective finalizer. *Used for:* the `mix64` finalizer in `gateway-go/internal/chaos/chaos.go` (`crnUnit`) that diffuses FNV-1a's weak high bits so the CRN draws do not cluster (incident E35).
 
 ## Method & systems
 - **Nosek, Ebersole, DeHaven & Mellor, "The preregistration revolution", PNAS 2018.** Fix hypotheses and analysis before seeing data to separate confirmation from exploration. *Used for:* the D29 pre-registration and the frozen confirmatory task set (ADR **D8**, **D29**; `evals/tasks/confirmatory/`).
