@@ -116,6 +116,13 @@ the bench run lifecycle + row-classification state machine in
 - **Measured:** per_task keeps the same prefix hash across turns; per_turn differs (STEP-10 report).
 - **Q:** *Why hash the prefix?* — "Providers cache in prefix order (tools→system→messages); if a frozen tool set produces a stable prefix hash, I can see cache-eligibility directly."
 
+### History-stateless gateway (recompile per request)
+- **What:** the gateway keeps **no conversation history** — the client owns the full transcript and sends it each turn; Redis holds only the **working set** (offload refs, session scratch), never the message log. Canonical form is therefore **recompiled from scratch per request**. This is the property that makes cross-provider failover correct: any upstream can serve the next turn because the complete state arrives in the request, not from a gateway-side copy that could drift.
+- **Where:** [D22](06-DECISIONS.md)/[D24](06-DECISIONS.md); `internal/session` (working-set only); recompiled by `internal/compiler` each call.
+- **Measured:** failover correctness — M6 chaos completion with the router vs without (Table D); a second upstream picks up mid-task because it receives the whole transcript.
+- **Pitfall:** caching history server-side creates a **consistency bug** (two copies diverge) and breaks failover to a provider that never saw the earlier turns; statelessness trades a little recompute for correctness.
+- **Q:** *Why recompile every request?* — "A stored copy is a liability — it can diverge and it ties the session to one upstream. Recompiling from the client's transcript is cheap (sub-ms, M5b) and makes any provider interchangeable."
+
 ### Provider prompt caching (implicit)
 - **What:** providers may cache a repeated prompt prefix and bill the hit at a discount.
 - **Where:** observed on Gemini OpenAI-compat; `usage.prompt_tokens_details.cached_tokens` → `cached_input_tokens` (`61523f7`).
@@ -174,6 +181,13 @@ the bench run lifecycle + row-classification state machine in
 - **Where:** [D11](06-DECISIONS.md); `internal/router`; `spikes/ttft/`; headers `X-Flux-Attempts`, `X-Flux-Failover`.
 - **Q:** *Why not fail over mid-stream?* — "Duplicate or garbled output is worse than a clean error the client can retry; once a byte is out, I'm committed."
 
+### Cache-aware hedged requests (gap rule, budget, censoring)
+- **What:** to cut the latency **tail**, a second ("hedge") upstream request is raced against a slow first one — but **only when it will not break prefix-cache locality**, and only after a **delay** chosen by the **gap rule** (the largest gap in the sorted recent-latency sample splits "normal" from "tail", so the hedge fires only for genuine tail turns, not every turn). A **hedge budget** caps the extra load; the loser is **cancelled**, and a cancelled probe is **right-censored** in the latency stats (it is a lower bound on its own latency, not a completed sample). Ships **OFF** for real providers.
+- **Where:** [D28](06-DECISIONS.md)/[D28.1](06-DECISIONS.md); `internal/router/hedge.go`; `cmd/hedgesweep`; censoring in `evals/fluxbench/stats.py`.
+- **Measured:** pre-registered guarded **Run 3** — only the **gap-aware** delay rule cut a synthetic 10% injected tail, **P(TTFT>100ms) 4.00% → 0.00%** (Holm-adjusted p=2.7e-12, `8b142c5`, [docs/18](18-MEASUREMENTS-LOG.md)); a fixed-delay rule did not.
+- **Pitfall:** hedging naïvely **destroys** provider prefix-cache hits (two divergent prompts) and can *raise* cost and tail both — hence cache-aware + gap-gated + budgeted, and OFF by default. Counting a cancelled probe as a completed sample biases the tail **down** — censor it.
+- **Q:** *Why a gap rule, not a fixed percentile?* — "A fixed threshold mis-fires when the distribution shifts; the max-gap split (Jenks-style natural break) adapts to the sample, so I hedge tail turns and leave the body alone." **Q:** *Why off by default?* — "On a cache-friendly real provider the cache win dominates; hedging is for backends without implicit caching."
+
 ### Chaos decorator & 4xx / 429 / 5xx semantics
 - **What:** a decorator injects failures (e.g. 429) to test the router; the gateway preserves status classes — a real 4xx is returned as that 4xx ([C5]), an all-429 failure returns **429 + Retry-After** ([C6]), not a blanket 503.
 - **Where:** `internal/chaos` (`4476232`); `d2ff746` (429+Retry-After), `2c53068` (4xx surfaced); header `X-Flux-Chaos`.
@@ -216,6 +230,26 @@ the bench run lifecycle + row-classification state machine in
 - **Pitfall:** [B6] (uncommitted code), [B9] (dirty scratch in README), [E10]/[E11] (exclusion rules), [E12] (don't pick the flattering cause), [E13] (exclusion vs treatment).
 - **Paired design + exact tests — NOW AN ADR (D29), pre-registered, runner built, run pending.** A paired per-task design scored with exact one-sided **Wilcoxon** (selection F1, H1) and exact one-sided **McNemar** (completion, H2), Holm-adjusted, is the decision of record in [D29](06-DECISIONS.md) (D28/D28.1 cover hedging). The 24-task confirmatory set is generated by a *different* model, reviewed blind to any selection output, and frozen before scoring; the runner + verdict are built and committed before any data (`make d29-run` / `make d29-verdict`, `evals/fluxbench/d29.py`, `evals/fluxbench/stats.py`). The scored run is **pending D29**.
 - **Q:** *Why report two scorings?* — "The pre-registered number is honest about what I declared; the revised one is honest about what I learned, labelled so no one confuses them." **Q:** *Why McNemar (and Wilcoxon)?* — "Completion is paired and binary, so exact McNemar on the discordant pairs; selection F1 is paired and continuous with many ties, so exact Wilcoxon with Pratt zeros — both one-sided, Holm-adjusted across the two co-primaries (D29)."
+
+### Exploratory vs confirmatory (and why it matters here)
+- **What:** the N=6 selection result is **exploratory** — it shaped hypotheses and tuned the scorer's `answer_variants`, so its p-value is not inferential. D29 is the **confirmatory** run: hypotheses, tests, directions, thresholds and exclusions fixed **before** any data, on **fresh** tasks the scorer never saw.
+- **Where:** [D8](06-DECISIONS.md), [D29](06-DECISIONS.md); exploratory numbers live in [RESULTS-ANALYSIS](RESULTS-ANALYSIS.md) labelled directional.
+- **Pitfall:** reporting an exploratory p-value as if confirmatory is the classic overclaim ([E21](INCIDENTS.md)); keep the two sets and two labels separate.
+- **Q:** *Why not just report the N=6 p-value?* — "Those tasks trained my scorer and my hypotheses — using them for inference is double-dipping. Confirmatory inference needs fresh, pre-registered tasks, which is exactly what D29 is."
+
+### Oracle replay & the hard grounding gate (E45)
+- **What:** a generated task's **gold** answer is validated by **replaying its gold tool calls through the mock world** (the *oracle*) and asserting the recorded `final_state` — so the gold is executable, not just plausible. On top of that a **hard grounding gate** rejects any task whose expected answer / posted-message / SQL-row value is **grounded in neither the prompt nor a read-tool result** (write-tool echoes excluded — that echo was the circular-oracle bug).
+- **Where:** `evals/fluxbench/taskgen.py` (`oracle_trace`, `grounding_errors`, `_read_result_blob`); run via `make validate-tasks`; [E45](INCIDENTS.md).
+- **Measured:** the gate turned a too-easy candidate set (22/24 "passing" via a circular oracle) into a **real 12/24**, and flagged 3 of 11 keeps for fabricated gold — all **blind to any selection output**.
+- **Pitfall:** letting a write tool's own echo count as "grounding" makes the oracle **circular** (the task proves itself); exclude write echoes and require a prompt/read source.
+- **Q:** *How do you know a synthetic gold is correct?* — "I execute it against the same mock the agent uses and assert the world state; and I refuse any gold value that isn't traceable to the prompt or a read result, so the task can't grade itself true."
+
+### Common random numbers (CRN) — shared nonce per request
+- **What:** a **variance-reduction** technique for paired comparisons — the hedge-delay arms (`off` / `p95` / `gap` / `static`) are compared **within the same logical request**: each request carries a **nonce** (a header string) that is **identical across arms**, and the chaos decorator keys its injected tail/jitter off that nonce, so every arm sees the **same** latency draw for the same request. The *difference* is then estimated over **common nonces**, cancelling the shared noise — far tighter than independent runs.
+- **Where:** `gateway-go/cmd/hedgesweep/main.go` (the nonce drives CRN; `-paired` prints the within-seed paired analysis); the seed is recorded in every result row (`evals/fluxbench/results.py`); [D19](06-DECISIONS.md) (reproducibility).
+- **Measured:** the paired payoff is an **exact McNemar on the exceedance indicator over common nonces** (pooled within seed) plus a paired bootstrap p99 — the same device used for the D28.1 accept/reject (`8b142c5`, [docs/18](18-MEASUREMENTS-LOG.md)).
+- **Pitfall:** comparing arms across *independent* runs lets the luck of the draw swamp a small tail effect; pairing on a shared nonce is what makes a 1-pp exceedance change detectable at n=1000.
+- **Q:** *Why CRN?* — "I'm estimating a within-request difference; giving both arms the same injected tail for the same request cancels the shared noise, so the paired McNemar sees the treatment, not the randomness."
 
 ## 9 · Observability
 
@@ -286,3 +320,40 @@ The ten decisions most likely to be probed — one line and the anchor each.
 8. **D23 — own circuit breaker, injected clock.** ~100 lines, every transition explained and tested. (`7e6cf46`)
 9. **D24 — history-stateless gateway.** The client owns the transcript; a second copy is a consistency bug. (STEP-09)
 10. **D8 — every number from a result file + clean commit.** Dirty-tree guard, `published/` wins, `check_numbers.py` in CI. (`d10d584`, `01cc585`)
+
+---
+
+## Metric catalogue
+
+Every metric the benchmark reports, with why it exists and how it is judged. Linked from
+[07-BENCHMARK-SPEC §7.1](07-BENCHMARK-SPEC.md). Values are the current published figure
+with its [docs/18](18-MEASUREMENTS-LOG.md) row, or **pending D29** / **not built**. No
+number here is outside docs/18.
+
+| Metric | Definition | Why it's needed | Formula | Evaluated on | Test / interval | Current value (docs/18) |
+|---|---|---|---|---|---|---|
+| **M1 recall@5** | share of queries whose gold tool(s) appear in the top-5 retrieved | does retrieval surface the right tool at all | (#queries with ≥1 gold in top-k) / N | 150 synthetic queries, local, 5 modes | Wilson 95% CI | hybrid **0.683** (best of 5) |
+| **MRR** (with M1) | mean reciprocal rank of the first gold tool | rewards ranking gold high, not just presence | mean(1 / rank of first gold) | same as M1 | Wilson 95% CI on rates alongside | hybrid **0.538** |
+| **M2 tool-selection F1** | P/R of the tool calls the model makes vs gold, full_catalog vs per_task | the **central claim**: does per-task selection pick better tools | F1 = 2·P·R/(P+R), equivalence-group aware | 6 tasks, `gemini-3.5-flash-lite` | Wilson now; exact 1-sided **Wilcoxon** (H1) **pending D29** | per_task **0.633** vs full **0.211** (directional, CIs overlap) |
+| **M3 input tokens/task** | provider-reported input tokens summed over turns | token **bloat** is the problem being solved | Σ input_tokens (and per-turn) | mock + real subset | ratio reported with the raw counts | **17.7×** per-task / **14.3×** per-turn reduction (8 336 vs 147 280) |
+| **M4 cost/task** | list-price-equivalent spend | $ impact at scale (we pay $0) | Σ tokens × published price | same as M3 | n/a (deterministic) | $0 spent; list price **TBD** |
+| **M5a retrieval latency** | end-to-end retrieve incl. embedding, p50/p95 | is retrieval fast enough to sit on the hot path | percentile(end-to-end ms) | 150 queries, local | reported p50/p95 | hybrid **41.8 / 52.6 ms** |
+| **M5b gateway overhead p50** | added latency over a zero-TTFT mock | is the gateway itself cheap | percentile(gateway_total − mock_direct) | mock load test, 25/50 rps | p50/p95/p99 of the difference; SATURATED guard aborts | passthrough **1.13** / per_task **2.71 ms** @25 rps |
+| **M5c real turn latency** | end-to-end turn on a real provider, p50/p95 | real-world turn cost | percentile(turn ms), pacing excluded | 18 turns, real Groq | reported p50/p95 | **515.8 / 1398.5 ms** |
+| **M6 task completion** | share of tasks reaching their final-state assertion | does the agent actually **finish** | (#tasks final-state pass) / N | 6 tasks real; chaos on mock | Wilson now; exact 1-sided **McNemar** (H2) **pending D29** | Gemini per_task **3/6** vs full **1/6**; chaos with-router ≫ without |
+| **M7 failover tax** | extra cost on the first turn after a cross-provider failover | failover breaks provider caching — quantify it | cold − warm prompt-eval ms (and Δ total, Δ tokens) | 6 tasks, real Groq→Ollama | paired; cold & warm reported **separately** (D27) | cache component **1157.3 ms**; total cold/warm **3561.8 / 2109.5 ms** |
+| **M8 offloading effect** | bytes/tokens removed by refs, deref hops, completion on/off | does offload shrink context **without breaking tasks** | Σ offloaded bytes; hops/task | mock + real subset | on/off completion compared | per-run in result files (no headline row) |
+| **M9 cascade** (stretch) | share routed cheap; wasted draft tokens; quality held | cost/quality of speculative cascade | — | — | — | **not built** (no `scorer` package) |
+| **M10 unauthorized-tool visibility** | tools returned or sent upstream the role can't see | a hard **security invariant** | count; **must be 0** | 150×4 roles×5 modes | hard invariant + CI property test | **0** |
+| **TTFT p50/p95/p99** | time to first token, cold vs warm, through the gateway | user-perceived latency + cache effect | percentiles of client-observed TTFT | ~100/class, real Gemini | bootstrap 95% CI; **Mann–Whitney U** + **KS** cold vs warm (p99 indicative only) | cold **1012 / 2163 / 3352**, warm **979 / 1458 / 1943 ms** |
+| **Tail exceedance P(TTFT>100 ms)** | share of turns over a fixed 100 ms threshold | a **stable** tail metric where bootstrap-p99 CIs are not | (#TTFT>100 ms) / N | 1000/arm, synthetic tail | Wilson CI + exact 1-sided **McNemar** (paired), **Holm** | 10% tail: off **4.00%** → gap **0.00%** (Holm p=2.7e-12) |
+| **Cached-token count** | share of prompt tokens billed as a cache hit | prove implicit prompt caching on the **streaming** path | cached_input_tokens / input_tokens | ~200 real Gemini, synthetic prefix | Wilson 95% CI | streaming warm **94/95**, cold **0/103** |
+
+## References
+
+Full annotated list with in-repo locations: [REFERENCES.md](REFERENCES.md). The load-bearing
+ones, by area:
+- **Tool-RAG / prompt bloat** — Gan & Sun, *RAG-MCP* (2025); Patil et al., *Gorilla* (2023); Qin et al., *ToolLLM* (2023); Liu et al., *Lost in the Middle* (2023).
+- **Retrieval & ranking** — Cormack et al., *Reciprocal Rank Fusion* (SIGIR 2009); Robertson & Zaragoza, *BM25 and Beyond* (2009); Xiao et al., *C-Pack / BGE* (2023).
+- **Statistics** — Wilson (1927); Wilcoxon (1945) + Pratt (1959); McNemar (1947); Holm (1979); Efron, *bootstrap* (1979); Mann & Whitney (1947); Kaplan & Meier (1958, censoring); Jenks natural breaks (1967, the gap rule).
+- **Method & systems** — Nosek et al., *The preregistration revolution* (PNAS 2018); Zheng et al., *LLM-as-a-Judge* (2023, why we don't); Dean & Barroso, *The Tail at Scale* (CACM 2013, hedging); Nygard, *Release It!* (circuit breaker); Model Context Protocol specification (Anthropic, 2024).

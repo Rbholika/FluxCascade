@@ -3,6 +3,8 @@
 flux-bench produces **every** number FluxCascade claims. Nothing in README or resume comes from anywhere else (D8).
 
 ## 7.1 Metrics
+> Full **metric catalogue** — definition, why, formula, test/interval and current value per metric (M1–M10 plus recall@k, MRR, TTFT percentiles, tail exceedance, gateway overhead, unauthorized-visibility, cached-token count): [CONCEPTS.md → Metric catalogue](CONCEPTS.md#metric-catalogue).
+
 | ID | Metric | Definition | Ground truth | Upstream | Fills |
 |---|---|---|---|---|---|
 | M1 | Retrieval recall@5 (+ MRR) | share of queries whose gold tool(s) appear in top-5; five modes: `fts_and`, `fts_or`, `bm25`, `vector`, `hybrid` | `queries.jsonl` gold_tools | none (local) | Table A |
