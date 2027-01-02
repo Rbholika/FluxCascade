@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Build docs/FluxCascade-Study-Guide.pdf from the repo docs.
 
 Assembles curated Markdown from the existing docs into ONE HTML page (print CSS +
