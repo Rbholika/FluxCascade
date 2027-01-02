@@ -1,0 +1,12 @@
+{
+  "git_sha": "f2d956e",
+  "model": "gemini-3.8-flash",
+  "quota_fingerprint": "cbb1e0a0b2d2",
+  "completed_batches": [
+    0
+  ],
+  "attempts": {
+    "0": 1
+  },
+  "calls": 1
+}
